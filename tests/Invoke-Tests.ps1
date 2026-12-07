@@ -325,8 +325,12 @@ try {
         # Data folder created by another account (manual run as admin, task as SYSTEM): Git must still work.
         # Windows: really hand the folder to SYSTEM, like a task running as SYSTEM after a manual run. Elsewhere: Git's test switch.
         $onWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
-        if ($onWindows) { & icacls.exe $script:DataPath /setowner 'NT AUTHORITY\SYSTEM' /T /C /Q 2>&1 | Out-Null }
+        if ($onWindows) {
+            & icacls.exe $script:DataPath /setowner 'NT AUTHORITY\SYSTEM' /T /C /Q 2>&1 | Out-Null
+            Write-Host "        data folder owner: $((Get-Acl -LiteralPath $script:DataPath).Owner)"
+        }
         $env:GIT_TEST_ASSUME_DIFFERENT_OWNER = '1'
+        $env:GIT_CONFIG_NOSYSTEM = '1'   # CI images trust every folder in the system config (safe.directory=*)
         try {
             $previousEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
             $plain = (& $git.Source -C $script:DataPath config core.autocrlf false 2>&1 | ForEach-Object { "$_" }) -join ' '
@@ -335,9 +339,9 @@ try {
             Write-TextFile (Join-Path $script:DataPath 'owner.txt') 'x'
             $l4 = Publish-GitRepository -GitCfg $localCfg -Message 'Owner test' -WorkPath $tmp
         }
-        finally { Remove-Item Env:\GIT_TEST_ASSUME_DIFFERENT_OWNER }
+        finally { Remove-Item Env:\GIT_TEST_ASSUME_DIFFERENT_OWNER, Env:\GIT_CONFIG_NOSYSTEM }
         if ($foreign -ne 0) { Assert-True $l4.committed "local git: works in a folder owned by another account (plain git: $plain)" }
-        else { Write-Host '  skip  this git does not simulate another owner' }
+        else { Write-Host "  skip  this git does not simulate another owner ($plain)" }
         Assert-Equal (Invoke-Git remote).Output '' 'local git: no remote configured'
         $versions = Get-GitBackupVersions
         Assert-Equal $versions[$a].Count 2 'local git: two backup versions (links-only commit not counted)'
