@@ -323,10 +323,15 @@ try {
         $l3 = Publish-GitRepository -GitCfg $localCfg -Message 'Edge: Settings changed' -WorkPath $tmp
         Assert-True ($l1.committed -and $l3.committed -and $null -eq $l1.pushed) 'local git: commits without a remote, no push'
         # Data folder created by another account (manual run as admin, task as SYSTEM): Git must still work.
+        # Windows: really hand the folder to SYSTEM, like a task running as SYSTEM after a manual run. Elsewhere: Git's test switch.
+        $onWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
+        if ($onWindows) { & icacls.exe $script:DataPath /setowner 'NT AUTHORITY\SYSTEM' /T /C /Q 2>&1 | Out-Null }
         $env:GIT_TEST_ASSUME_DIFFERENT_OWNER = '1'
         try {
-            $plain = & $git.Source -C $script:DataPath config core.autocrlf false 2>&1
+            $previousEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            $plain = (& $git.Source -C $script:DataPath config core.autocrlf false 2>&1 | ForEach-Object { "$_" }) -join ' '
             $foreign = $LASTEXITCODE
+            $ErrorActionPreference = $previousEap
             Write-TextFile (Join-Path $script:DataPath 'owner.txt') 'x'
             $l4 = Publish-GitRepository -GitCfg $localCfg -Message 'Owner test' -WorkPath $tmp
         }
