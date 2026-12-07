@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-16"?>
+<GPO xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.microsoft.com/GroupPolicy/Settings">
+  <Identifier>
+    <Identifier xmlns="http://www.microsoft.com/GroupPolicy/Types">{0A1B2C3D-5E6F-4A7B-9C8D-0E1F2A3B4C88}</Identifier>
+    <Domain xmlns="http://www.microsoft.com/GroupPolicy/Types">contoso.local</Domain>
+  </Identifier>
+  <Name>Kiosk Lockdown (Loopback)</Name>
+  <IncludeComments>true</IncludeComments>
+  <CreatedTime>2022-11-07T16:10:00</CreatedTime>
+  <ModifiedTime>2026-05-19T11:25:00</ModifiedTime>
+  <ReadTime>2026-12-07T06:00:15.0000000Z</ReadTime>
+  <FilterDataAvailable>true</FilterDataAvailable>
+  <Computer>
+    <VersionDirectory>5</VersionDirectory>
+    <VersionSysvol>5</VersionSysvol>
+    <Enabled>true</Enabled>
+    <ExtensionData>
+      <Extension xmlns:q1="http://www.microsoft.com/GroupPolicy/Settings/Registry" xsi:type="q1:RegistrySettings">
+        <q1:Policy>
+          <q1:Name>Configure user Group Policy loopback processing mode</q1:Name>
+          <q1:State>Enabled</q1:State>
+          <q1:Explain>...</q1:Explain>
+          <q1:Supported>At least Windows 2000</q1:Supported>
+          <q1:Category>System/Group Policy</q1:Category>
+          <q1:DropDownList>
+            <q1:Name>Mode:</q1:Name>
+            <q1:State>Enabled</q1:State>
+            <q1:Value>
+              <q1:Name>Replace</q1:Name>
+            </q1:Value>
+          </q1:DropDownList>
+        </q1:Policy>
+      </Extension>
+      <Name>Registry</Name>
+    </ExtensionData>
+    <ExtensionData>
+      <Extension xmlns:q2="http://www.microsoft.com/GroupPolicy/Settings/Lugs" xsi:type="q2:LugsSettings">
+        <q2:LocalUsersAndGroups clsid="{3125E937-EB16-4b4c-9934-544FC6D24D26}">
+          <q2:User clsid="{DF5F1855-51E5-4d24-8B1A-D9BDE98BA1D1}" name="kiosk" image="2" changed="2022-11-07 16:20:11" uid="{A1B2C3D4-0000-4000-8000-0000000000AA}">
+            <q2:GPOSettingOrder>1</q2:GPOSettingOrder>
+            <q2:Properties action="U" newName="" fullName="Kiosk user" description="Auto logon account" cpassword="j1Uyj3Vx8TY9LtLZil2uAuZkFQA/4latT76ZwgdHdhw" changeLogon="0" noChange="1" neverExpires="1" acctDisabled="0" userName="kiosk" />
+            <q2:Filters />
+          </q2:User>
+          <q2:Group clsid="{6D4A79E4-529C-4481-ABD0-F5BD7EA93BA7}" name="Administrators (built-in)" image="2" changed="2022-11-07 16:22:40" uid="{A1B2C3D4-0000-4000-8000-0000000000BB}">
+            <q2:GPOSettingOrder>2</q2:GPOSettingOrder>
+            <q2:Properties action="U" newName="" description="" deleteAllUsers="0" deleteAllGroups="0" removeAccounts="0" groupSid="S-1-5-32-544" groupName="Administrators (built-in)">
+              <q2:Members>
+                <q2:Member name="CONTOSO\GG-Kiosk-Admins" action="ADD" sid="S-1-5-21-1-1-1-1201" />
+                <q2:Member name="kiosk" action="REMOVE" sid="" />
+              </q2:Members>
+            </q2:Properties>
+            <q2:Filters />
+          </q2:Group>
+        </q2:LocalUsersAndGroups>
+      </Extension>
+      <Name>Local Users and Groups</Name>
+    </ExtensionData>
+  </Computer>
+  <User>
+    <VersionDirectory>15</VersionDirectory>
+    <VersionSysvol>15</VersionSysvol>
+    <Enabled>true</Enabled>
+    <ExtensionData>
+      <Extension xmlns:q3="http://www.microsoft.com/GroupPolicy/Settings/DriveMaps" xsi:type="q3:DriveMapSettings">
+        <q3:DriveMapSettings clsid="{8FDDCC1A-0C3C-43cd-A6B4-71A6DF20DA8C}">
+          <q3:Drive clsid="{935D1B74-9CB8-4e3c-9914-7DD559B7A417}" name="K:" status="K:" image="2" changed="2022-11-07 16:31:02" uid="{A1B2C3D4-0000-4000-8000-0000000000CC}" bypassErrors="1">
+            <q3:GPOSettingOrder>1</q3:GPOSettingOrder>
+            <q3:Properties action="U" thisDrive="NOCHANGE" allDrives="NOCHANGE" userName="" path="\\fs01.contoso.local\kiosk$" label="Kiosk" persistent="0" useLetter="1" letter="K" />
+            <q3:Filters>
+              <q3:FilterGroup bool="AND" not="0" name="CONTOSO\GG-Kiosk-Users" sid="S-1-5-21-1-1-1-1202" userContext="1" primaryGroup="0" localGroup="0" />
+            </q3:Filters>
+          </q3:Drive>
+        </q3:DriveMapSettings>
+      </Extension>
+      <Name>Drive Maps</Name>
+    </ExtensionData>
+    <ExtensionData>
+      <Extension xmlns:q4="http://www.microsoft.com/GroupPolicy/Settings/Printers" xsi:type="q4:PrintersSettings">
+        <q4:Printers clsid="{1F577D12-3D1B-471e-A1B7-060317597B9C}">
+          <q4:SharedPrinter clsid="{9A5E9697-9095-436d-A0EE-4D128FDFBCE5}" name="Kiosk-Printer" status="Kiosk-Printer" image="2" changed="2022-11-08 08:12:00" uid="{A1B2C3D4-0000-4000-8000-0000000000DD}" disabled="1">
+            <q4:GPOSettingOrder>1</q4:GPOSettingOrder>
+            <q4:Properties action="R" comment="" path="\\print01.contoso.local\Kiosk-Printer" location="" default="1" skipLocal="0" deleteAll="0" persistent="0" deleteMaps="0" port="" />
+            <q4:Filters />
+          </q4:SharedPrinter>
+        </q4:Printers>
+      </Extension>
+      <Name>Printers</Name>
+    </ExtensionData>
+    <ExtensionData>
+      <Extension xmlns:q5="http://www.microsoft.com/GroupPolicy/Settings/Windows/Registry" xsi:type="q5:RegistrySettings">
+        <q5:RegistrySettings clsid="{A3CCFC41-DFDB-43a5-8D26-0FE8B954DA51}">
+          <q5:Collection clsid="{53B533F5-224C-47e3-B01B-CA3B3F3FF4BF}" name="Explorer">
+            <q5:Registry clsid="{9CD4B2F4-923D-47f5-A062-E897DD1DAD50}" name="NoControlPanel" status="NoControlPanel" image="12" changed="2022-11-07 16:40:00" uid="{A1B2C3D4-0000-4000-8000-0000000000EE}">
+              <q5:GPOSettingOrder>1</q5:GPOSettingOrder>
+              <q5:Properties action="U" displayDecimal="0" default="0" hive="HKEY_CURRENT_USER" key="Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" name="NoControlPanel" type="REG_DWORD" value="00000001" />
+              <q5:Filters />
+            </q5:Registry>
+          </q5:Collection>
+        </q5:RegistrySettings>
+      </Extension>
+      <Name>Windows Registry</Name>
+    </ExtensionData>
+    <ExtensionData>
+      <Extension xmlns:q6="http://www.microsoft.com/GroupPolicy/Settings/Scripts" xsi:type="q6:Scripts">
+        <q6:Script>
+          <q6:Command>\\contoso.local\NETLOGON\kiosk-logon.ps1</q6:Command>
+          <q6:Parameters>-Mode Kiosk</q6:Parameters>
+          <q6:Type>Logon</q6:Type>
+          <q6:Order>0</q6:Order>
+          <q6:RunOrder>PSNotConfigured</q6:RunOrder>
+        </q6:Script>
+      </Extension>
+      <Name>Scripts</Name>
+    </ExtensionData>
+    <ExtensionData>
+      <Extension xmlns:q7="http://www.microsoft.com/GroupPolicy/Settings/FolderRedirection" xsi:type="q7:FolderRedirectionSettings">
+        <q7:Folder>
+          <q7:Id>{FDD39AD0-238F-46AF-ADB4-6C85480369C7}</q7:Id>
+          <q7:Location>
+            <q7:DestinationPath>\\fs01.contoso.local\kiosk$\Documents</q7:DestinationPath>
+            <q7:SecurityGroup>
+              <SID xmlns="http://www.microsoft.com/GroupPolicy/Types">S-1-1-0</SID>
+              <Name xmlns="http://www.microsoft.com/GroupPolicy/Types">Everyone</Name>
+            </q7:SecurityGroup>
+          </q7:Location>
+          <q7:GrantExclusiveRights>false</q7:GrantExclusiveRights>
+          <q7:MoveContents>true</q7:MoveContents>
+        </q7:Folder>
+      </Extension>
+      <Name>Folder Redirection</Name>
+    </ExtensionData>
+  </User>
+</GPO>

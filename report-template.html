@@ -62,6 +62,18 @@
   .empty { color: var(--muted); padding: 8px 0; }
   .mismatch { color: var(--bad); font-weight: 600; }
   .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .changes { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12.5px; }
+  .changes li { padding: 1px 0; word-break: break-word; }
+  .changes b { display: inline-block; width: 14px; font-family: Consolas, "SF Mono", monospace; }
+  .changes .add b { color: var(--ok); } .changes .del b { color: var(--bad); } .changes .mod b { color: var(--warn); }
+  .changes .old { text-decoration: line-through; color: var(--muted); }
+  h3.side { font-size: 15px; margin: 18px 0 4px; }
+  h3.side:first-child { margin-top: 0; }
+  h4.area { font-size: 13px; margin: 14px 0 4px; color: var(--muted); font-weight: 600; }
+  table.settings { table-layout: fixed; }
+  table.settings th:first-child { width: 48%; }
+  td.val { word-break: break-word; }
+  .cat { color: var(--muted); }
 </style>
 </head>
 <body>
@@ -81,7 +93,10 @@
   D.gpos.forEach(function (g) { g.links = arr(g.links); g.permissions = arr(g.permissions); });
   D.soms.forEach(function (s) { s.links = arr(s.links); });
   D.wmiFilters.forEach(function (w) { w.queries = arr(w.queries); });
-  D.activity.forEach(function (a) { a.by = arr(a.by); });
+  D.activity.forEach(function (a) { a.by = arr(a.by); a.changes = arr(a.changes); });
+  D.settings = D.settings || {};
+  Object.keys(D.settings).forEach(function (k) { D.settings[k] = arr(D.settings[k]); });
+  var settingsOf = function (id) { return D.settings[id] || []; };
 
   var gpoById = {};
   D.gpos.forEach(function (g) { gpoById[g.id] = g; });
@@ -105,9 +120,9 @@
     WmiFilterCreated: 'WMI filter created', WmiFilterModified: 'WMI filter modified', WmiFilterDeleted: 'WMI filter deleted'
   };
   var TYPE_CLASS = { GpoDeleted: 'bad', LinkRemoved: 'bad', LinkDisabled: 'warn', InheritanceBlocked: 'warn', WmiFilterDeleted: 'bad', GpoCreated: 'ok', LinkAdded: 'ok', LinkEnabled: 'ok', GpoRestored: 'ok' };
-  var TABS = [['overview', 'Overview'], ['gpos', 'GPOs'], ['links', 'Links'], ['wmi', 'WMI filters'], ['activity', 'Activity']];
+  var TABS = [['overview', 'Overview'], ['gpos', 'GPOs'], ['settings', 'Settings'], ['links', 'Links'], ['wmi', 'WMI filters'], ['activity', 'Activity']];
 
-  var ui = { q: '', show: '', deleted: false, lq: '', aq: '', atype: '' };
+  var ui = { q: '', show: '', deleted: false, lq: '', aq: '', atype: '', sq: '', xq: '', xside: '' };
   var renderList = null;
 
   function esc(s) {
@@ -143,18 +158,60 @@
       '</tr></thead><tbody>' + rows.join('') + '</tbody></table>';
   }
 
-  function activityRows(list, withGpo) {
+  function settingName(name) {
+    var i = name.lastIndexOf(' > ');
+    return i < 0 ? esc(name) : '<span class="cat">' + esc(name.slice(0, i)) + ' &rsaquo;</span> ' + esc(name.slice(i + 3));
+  }
+  function shortName(name) { var i = name.lastIndexOf(' > '); return i < 0 ? name : name.slice(i + 3); }
+  function changesHtml(ch, limit) {
+    if (!ch.length) return '';
+    var shown = limit ? ch.slice(0, limit) : ch;
+    var items = shown.map(function (c) {
+      var title = ' title="' + esc(c.side + ' > ' + c.area + ' > ' + c.name) + '"';
+      var name = esc(shortName(c.name));
+      if (c.change === 'added') return '<li class="add"' + title + '><b>+</b>' + name + ': ' + esc(c.new) + '</li>';
+      if (c.change === 'removed') return '<li class="del"' + title + '><b>&minus;</b>' + name + ' <span class="muted">(was: ' + esc(c.old) + ')</span></li>';
+      return '<li class="mod"' + title + '><b>~</b>' + name + ': <span class="old">' + esc(c.old) + '</span> &rarr; ' + esc(c.new) + '</li>';
+    });
+    if (limit && ch.length > limit) items.push('<li class="muted">and ' + (ch.length - limit) + ' more</li>');
+    return '<ul class="changes">' + items.join('') + '</ul>';
+  }
+  function detailHtml(a, limit) {
+    if (!a.changes.length) return esc(a.detail);
+    var d = String(a.detail || ''), i = d.indexOf('. ');
+    return esc(i > 0 ? d.slice(0, i) : d) + changesHtml(a.changes, limit);
+  }
+  function settingsGroups(list, emptyText) {
+    var html = '';
+    ['Computer', 'User'].forEach(function (side) {
+      var items = list.filter(function (s) { return s.side === side; });
+      if (!items.length) return;
+      html += '<h3 class="side">' + side + ' configuration <span class="muted">(' + items.length + ')</span></h3>';
+      var areas = [];
+      items.forEach(function (s) { if (areas.indexOf(s.area) < 0) areas.push(s.area); });
+      areas.forEach(function (area) {
+        var rows = items.filter(function (s) { return s.area === area; }).map(function (s) {
+          return '<tr><td>' + settingName(s.name) + (s.flag === 'cpassword' ? ' ' + chip('stored password', 'bad') : '') +
+            '</td><td class="val">' + esc(s.value) + '</td></tr>';
+        });
+        html += '<h4 class="area">' + esc(area) + '</h4><table class="settings"><thead><tr><th>Setting</th><th>Value</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>';
+      });
+    });
+    return html || '<div class="empty">' + esc(emptyText) + '</div>';
+  }
+
+  function activityRows(list, withGpo, limit) {
     return list.map(function (a) {
       var label = TYPES[a.type] || a.type;
       var subject = a.gpoId ? gpoLink(a.gpoId, a.gpoName) : esc(a.gpoName || a.target || '');
       var by = a.by.length ? esc(a.by.join(', ')) : '<span class="muted">' + (D.auditEnabled ? 'unknown' : '') + '</span>';
       return '<tr><td class="num">' + fmt(a.time) + '</td><td>' + chip(label, TYPE_CLASS[a.type]) + '</td>' +
-        (withGpo ? '<td>' + subject + '</td>' : '') + '<td>' + esc(a.detail) + '</td><td class="nowrap">' + by + '</td></tr>';
+        (withGpo ? '<td>' + subject + '</td>' : '') + '<td>' + detailHtml(a, limit) + '</td><td class="nowrap">' + by + '</td></tr>';
     });
   }
-  function activityTable(list, withGpo, empty) {
+  function activityTable(list, withGpo, empty, limit) {
     var head = ['Time', 'Event'].concat(withGpo ? ['GPO / object'] : []).concat(['Detail', 'Changed by']);
-    return table(head, activityRows(list, withGpo), empty || 'No changes recorded yet.');
+    return table(head, activityRows(list, withGpo, limit === undefined ? 5 : limit), empty || 'No changes recorded yet.');
   }
   function healthTable(list, withGpo) {
     var rows = list.slice().sort(function (a, b) { return (a.severity === 'warning' ? 0 : 1) - (b.severity === 'warning' ? 0 : 1); })
@@ -243,6 +300,15 @@
       return '<tr><td>' + esc(p.trustee) + '</td><td>' + esc(p.type) + '</td><td>' + (p.permission === 'GpoApply' ? chip('Apply (security filter)', 'ok') : esc(p.permission)) +
         '</td><td>' + (p.denied ? chip('Deny', 'bad') : 'Allow') + '</td><td>' + (p.inherited ? 'Yes' : 'No') + '</td></tr>';
     });
+    var settings = settingsOf(id);
+    renderList = function () {
+      var q = ui.sq.toLowerCase().trim();
+      var list = !q ? settings : settings.filter(function (s) { return (s.area + ' ' + s.name + ' ' + s.value).toLowerCase().indexOf(q) >= 0; });
+      document.getElementById('list').innerHTML = settingsGroups(list, q ? 'No setting matches.' : 'No settings recorded (empty GPO or settings report not available yet).');
+    };
+    var sideNote = [];
+    if (!g.deleted && !userOn && g.userVersionAd > 0) sideNote.push('User settings are disabled for this GPO and not applied.');
+    if (!g.deleted && !compOn && g.computerVersionAd > 0) sideNote.push('Computer settings are disabled for this GPO and not applied.');
     var restore = 'Restore-GPO -Guid ' + g.id + ' -Path "' + D.dataPath + '\\gpos\\' + g.id + '\\backup"';
     var actions = [];
     if (D.htmlSettingsReports) actions.push('<a href="gpos/' + esc(g.id) + '.html" target="_blank">Open full settings report</a>');
@@ -264,10 +330,44 @@
       '<div class="panel"><h2>Health</h2>' + healthTable(health, false) + '</div>' +
       '</div><div style="height:16px"></div>' +
       '<div class="panel"><h2>Links</h2>' + table(['Location', 'Type', 'Link order', 'Link', 'Enforced'], links, 'Not linked anywhere.') + '</div>' +
+      '<div class="panel"><h2>History</h2>' + activityTable(hist, false, 'No changes recorded for this GPO yet.', 0) + '</div>' +
+      '<div class="panel"><h2>Settings <span class="muted">(' + settings.length + ')</span></h2>' +
+      (sideNote.length ? '<div class="note" style="margin:0 0 10px">' + chip(sideNote.join(' '), 'warn') + '</div>' : '') +
+      (settings.length > 8 ? '<div class="toolbar"><input type="search" data-f="sq" placeholder="Filter settings" value="' + esc(ui.sq) + '"></div>' : '') +
+      '<div id="list"></div></div>' +
       '<div class="panel"><h2>Permissions and security filtering</h2>' + table(['Trustee', 'Type', 'Permission', 'Allow / Deny', 'Inherited'], perms, 'No permissions recorded.') + '</div>' +
-      '<div class="panel"><h2>History</h2>' + activityTable(hist, false, 'No changes recorded for this GPO yet.') + '</div>' +
       (D.nativeBackup ? '<div class="panel"><h2>Restore</h2><div class="muted">Restores the last backup (settings and permissions, not links) on a machine with GPMC:</div><pre>' + esc(restore) + '</pre>' +
         '<div class="note">Older versions are in the Git history of gpos/' + esc(g.id) + '/backup.</div></div>' : '');
+  }
+
+  function viewSettings() {
+    var total = 0, gpoCount = 0;
+    D.gpos.forEach(function (g) { var n = settingsOf(g.id).length; if (n && !g.deleted) { total += n; gpoCount++; } });
+    renderList = function () {
+      var q = ui.xq.toLowerCase().trim();
+      var el = document.getElementById('list');
+      if (q.length < 2) {
+        el.innerHTML = '<div class="empty">Search ' + total + ' settings in ' + gpoCount + ' GPOs, e.g. <i>home page</i>, <i>NTLM</i>, <i>\\\\fs01</i> or <i>Domain Admins</i>.</div>';
+        return;
+      }
+      var rows = [], count = 0;
+      D.gpos.slice().sort(function (a, b) { return a.name.localeCompare(b.name); }).forEach(function (g) {
+        if (g.deleted && !ui.deleted) return;
+        settingsOf(g.id).forEach(function (s) {
+          if (ui.xside && s.side !== ui.xside) return;
+          if ((s.area + ' ' + s.name + ' ' + s.value).toLowerCase().indexOf(q) < 0) return;
+          count++;
+          if (rows.length < 500) rows.push('<tr><td>' + gpoLink(g.id) + '</td><td>' + esc(s.side) + '</td><td>' + esc(s.area) + '</td><td>' +
+            settingName(s.name) + (s.flag === 'cpassword' ? ' ' + chip('stored password', 'bad') : '') + '</td><td class="val">' + esc(s.value) + '</td></tr>');
+        });
+      });
+      el.innerHTML = table(['GPO', 'Side', 'Area', 'Setting', 'Value'], rows, 'No setting matches.') +
+        '<div class="note">' + count + ' match' + (count === 1 ? '' : 'es') + (count > 500 ? ', showing the first 500' : '') + '.</div>';
+    };
+    return '<div class="panel"><div class="toolbar"><input type="search" data-f="xq" placeholder="Search all settings (name or value)" value="' + esc(ui.xq) + '">' +
+      '<select data-f="xside"><option value="">Computer and user</option><option value="Computer">Computer</option><option value="User">User</option></select>' +
+      '<label class="check"><input type="checkbox" data-f="deleted"' + (ui.deleted ? ' checked' : '') + '> Include deleted GPOs</label>' +
+      '</div><div id="list"></div></div>';
   }
 
   function viewLinks() {
@@ -334,10 +434,14 @@
       return '<a href="#' + t[0] + '"' + (active ? ' class="active"' : '') + '>' + t[1] + '</a>';
     }).join('');
     renderList = null;
-    var views = { overview: viewOverview, gpos: viewGpos, links: viewLinks, wmi: viewWmi, activity: viewActivity, gpo: function () { return viewGpo(arg); } };
+    if (page === 'settings' && arg) ui.xq = decodeURIComponent(arg);
+    var views = { overview: viewOverview, gpos: viewGpos, settings: viewSettings, links: viewLinks, wmi: viewWmi, activity: viewActivity, gpo: function () { return viewGpo(arg); } };
     document.getElementById('app').innerHTML = (views[page] || viewOverview)();
     var sel = document.querySelector('select[data-f="show"]');
     if (sel) sel.value = ui.show;
+    var sideSel = document.querySelector('select[data-f="xside"]');
+    if (sideSel) sideSel.value = ui.xside;
+    if (page !== 'gpo') ui.sq = '';
     if (renderList) renderList();
     window.scrollTo(0, 0);
   }

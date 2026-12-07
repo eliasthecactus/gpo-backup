@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="utf-16"?>
+<GPO xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.microsoft.com/GroupPolicy/Settings">
+  <Identifier>
+    <Identifier xmlns="http://www.microsoft.com/GroupPolicy/Types">{E9F0A1B2-3C4D-4E5F-9A6B-8C9D0E1F2A66}</Identifier>
+    <Domain xmlns="http://www.microsoft.com/GroupPolicy/Types">contoso.local</Domain>
+  </Identifier>
+  <Name>Microsoft Edge Settings</Name>
+  <IncludeComments>true</IncludeComments>
+  <CreatedTime>2022-04-25T10:20:00</CreatedTime>
+  <ModifiedTime>2026-10-02T15:33:00</ModifiedTime>
+  <ReadTime>2026-12-07T06:00:12.1234567Z</ReadTime>
+  <SecurityDescriptor>
+    <SDDL xmlns="http://www.microsoft.com/GroupPolicy/Types/Security">O:DAG:DAD:PAI(OA;CI;CR;edacfd8f-ffb3-11d1-b41d-00a0c968f939;;AU)</SDDL>
+  </SecurityDescriptor>
+  <FilterDataAvailable>true</FilterDataAvailable>
+  <Computer>
+    <VersionDirectory>6</VersionDirectory>
+    <VersionSysvol>6</VersionSysvol>
+    <Enabled>true</Enabled>
+    <ExtensionData>
+      <Extension xmlns:q1="http://www.microsoft.com/GroupPolicy/Settings/Registry" xsi:type="q1:RegistrySettings">
+        <q1:Policy>
+          <q1:Name>Configure the home page URL</q1:Name>
+          <q1:State>Enabled</q1:State>
+          <q1:Explain>Configures the default home page URL in Microsoft Edge.</q1:Explain>
+          <q1:Supported>Microsoft Edge version 77, Windows 7 or later</q1:Supported>
+          <q1:Category>Microsoft Edge/Startup, home page and new tab page</q1:Category>
+          <q1:EditText>
+            <q1:Name>Home page URL</q1:Name>
+            <q1:State>Enabled</q1:State>
+            <q1:Value>https://intranet.contoso.local</q1:Value>
+          </q1:EditText>
+        </q1:Policy>
+        <q1:Policy>
+          <q1:Name>Action to take on Microsoft Edge startup</q1:Name>
+          <q1:State>Enabled</q1:State>
+          <q1:Explain>Specify how Microsoft Edge behaves when it starts.</q1:Explain>
+          <q1:Supported>Microsoft Edge version 77, Windows 7 or later</q1:Supported>
+          <q1:Category>Microsoft Edge/Startup, home page and new tab page</q1:Category>
+          <q1:DropDownList>
+            <q1:Name>Action to take on startup</q1:Name>
+            <q1:State>Enabled</q1:State>
+            <q1:Value>
+              <q1:Name>Open a list of URLs</q1:Name>
+            </q1:Value>
+          </q1:DropDownList>
+        </q1:Policy>
+        <q1:Policy>
+          <q1:Name>Control which extensions are installed silently</q1:Name>
+          <q1:State>Enabled</q1:State>
+          <q1:Explain>Specifies extensions that are installed silently.</q1:Explain>
+          <q1:Supported>Microsoft Edge version 77, Windows 7 or later</q1:Supported>
+          <q1:Category>Microsoft Edge/Extensions</q1:Category>
+          <q1:Text>
+            <q1:Name>Specify extension IDs and update URLs</q1:Name>
+          </q1:Text>
+          <q1:ListBox>
+            <q1:Name>Extension/App IDs and update URLs to be silently installed</q1:Name>
+            <q1:State>Enabled</q1:State>
+            <q1:ExplicitValue>false</q1:ExplicitValue>
+            <q1:Additive>false</q1:Additive>
+            <q1:Value>
+              <q1:Element>
+                <q1:Data>odfafepnkmbhccpbejgmiehpchacaeak;https://edge.microsoft.com/extensionwebstorebase/v1/crx</q1:Data>
+              </q1:Element>
+              <q1:Element>
+                <q1:Data>gighmmpiobklfepjocnamgkkbiglidom</q1:Data>
+              </q1:Element>
+            </q1:Value>
+          </q1:ListBox>
+        </q1:Policy>
+        <q1:Policy>
+          <q1:Name>Allow users to proceed from the HTTPS warning page</q1:Name>
+          <q1:State>Disabled</q1:State>
+          <q1:Explain>...</q1:Explain>
+          <q1:Supported>Microsoft Edge version 77, Windows 7 or later</q1:Supported>
+          <q1:Category>Microsoft Edge</q1:Category>
+        </q1:Policy>
+        <q1:Policy>
+          <q1:Name>Set disk cache size, in bytes</q1:Name>
+          <q1:State>Enabled</q1:State>
+          <q1:Explain>...</q1:Explain>
+          <q1:Supported>Microsoft Edge version 77, Windows 7 or later</q1:Supported>
+          <q1:Category>Microsoft Edge</q1:Category>
+          <q1:Numeric>
+            <q1:Name>Set disk cache size</q1:Name>
+            <q1:State>Enabled</q1:State>
+            <q1:Value>104857600</q1:Value>
+          </q1:Numeric>
+        </q1:Policy>
+        <q1:RegistrySetting>
+          <q1:KeyPath>Software\Policies\Microsoft\Edge\Recommended</q1:KeyPath>
+          <q1:Value>
+            <q1:Name>ShowHomeButton</q1:Name>
+            <q1:Number>1</q1:Number>
+          </q1:Value>
+          <q1:AdmSetting>false</q1:AdmSetting>
+        </q1:RegistrySetting>
+      </Extension>
+      <Name>Registry</Name>
+    </ExtensionData>
+  </Computer>
+  <User>
+    <VersionDirectory>9</VersionDirectory>
+    <VersionSysvol>9</VersionSysvol>
+    <Enabled>true</Enabled>
+    <ExtensionData>
+      <Extension xmlns:q2="http://www.microsoft.com/GroupPolicy/Settings/Registry" xsi:type="q2:RegistrySettings">
+        <q2:Policy>
+          <q2:Name>Configure the new tab page URL</q2:Name>
+          <q2:State>Enabled</q2:State>
+          <q2:Explain>...</q2:Explain>
+          <q2:Supported>Microsoft Edge version 77, Windows 7 or later</q2:Supported>
+          <q2:Category>Microsoft Edge/Startup, home page and new tab page</q2:Category>
+          <q2:EditText>
+            <q2:Name>New tab page URL:</q2:Name>
+            <q2:State>Enabled</q2:State>
+            <q2:Value>https://intranet.contoso.local/start</q2:Value>
+          </q2:EditText>
+        </q2:Policy>
+        <q2:Policy>
+          <q2:Name>Enable saving passwords to the password manager</q2:Name>
+          <q2:State>Disabled</q2:State>
+          <q2:Explain>...</q2:Explain>
+          <q2:Supported>Microsoft Edge version 77, Windows 7 or later</q2:Supported>
+          <q2:Category>Microsoft Edge/Password manager and protection</q2:Category>
+        </q2:Policy>
+        <q2:Policy>
+          <q2:Name>Delete browsing data when Microsoft Edge closes</q2:Name>
+          <q2:State>Enabled</q2:State>
+          <q2:Explain>...</q2:Explain>
+          <q2:Supported>Microsoft Edge version 78, Windows 7 or later</q2:Supported>
+          <q2:Category>Microsoft Edge</q2:Category>
+          <q2:CheckBox>
+            <q2:Name>Also delete cookies</q2:Name>
+            <q2:State>Disabled</q2:State>
+          </q2:CheckBox>
+        </q2:Policy>
+      </Extension>
+      <Name>Registry</Name>
+    </ExtensionData>
+  </User>
+  <LinksTo>
+    <SOMName>Clients</SOMName>
+    <SOMPath>contoso.local/Clients</SOMPath>
+    <Enabled>true</Enabled>
+    <NoOverride>false</NoOverride>
+  </LinksTo>
+</GPO>

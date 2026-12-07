@@ -34,7 +34,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:ScriptVersion = '1.0.0'
+$script:ScriptVersion = '1.1.0'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $script:LogFile = $null
 $script:WarningCount = 0
@@ -330,6 +330,473 @@ function Get-GpoAuditEvents {
 
 #endregion
 
+#region Settings (report.xml -> readable list) ---------------------------------
+
+$script:AccountPolicyNames = @{
+    MaximumPasswordAge    = 'Maximum password age (days)'
+    MinimumPasswordAge    = 'Minimum password age (days)'
+    MinimumPasswordLength = 'Minimum password length'
+    PasswordHistorySize   = 'Enforce password history'
+    PasswordComplexity    = 'Password must meet complexity requirements'
+    ClearTextPassword     = 'Store passwords using reversible encryption'
+    LockoutBadCount       = 'Account lockout threshold'
+    LockoutDuration       = 'Account lockout duration (minutes)'
+    ResetLockoutCount     = 'Reset account lockout counter after (minutes)'
+    MaxTicketAge          = 'Maximum lifetime for user ticket (hours)'
+    MaxRenewAge           = 'Maximum lifetime for user ticket renewal (days)'
+    MaxServiceAge         = 'Maximum lifetime for service ticket (minutes)'
+    MaxClockSkew          = 'Maximum tolerance for computer clock synchronization (minutes)'
+    TicketValidateClient  = 'Enforce user logon restrictions'
+}
+$script:GppTypeNames = @{
+    Drive = 'Drive'; SharedPrinter = 'Shared printer'; PortPrinter = 'TCP/IP printer'; LocalPrinter = 'Local printer'
+    Registry = 'Registry'; File = 'File'; Folder = 'Folder'; Shortcut = 'Shortcut'; Group = 'Local group'; User = 'Local user'
+    TaskV2 = 'Scheduled task'; Task = 'Scheduled task'; ImmediateTaskV2 = 'Immediate task'; ImmediateTask = 'Immediate task'
+    EnvironmentVariable = 'Environment variable'; IniFile = 'INI file'; NTService = 'Service'; NetShare = 'Network share'
+    DataSource = 'Data source'; PowerScheme = 'Power plan'; Device = 'Device'
+}
+$script:GppActions = @{ C = 'Create'; R = 'Replace'; U = 'Update'; D = 'Delete' }
+$script:AreaNames = @{
+    'Registry'                     = 'Administrative Templates'
+    'Security'                     = 'Security Settings'
+    'Advanced Audit Configuration' = 'Advanced Audit Policy'
+}
+$script:XmlNoise = @('clsid', 'uid', 'image', 'changed', 'bypassErrors', 'removePolicy', 'userContext', 'status', 'Explain', 'Supported')
+
+function Get-XmlChild {
+    param($Node, [string]$Name)
+    if ($null -eq $Node) { return $null }
+    foreach ($c in $Node.ChildNodes) {
+        if ($c.NodeType -eq [System.Xml.XmlNodeType]::Element -and $c.LocalName -eq $Name) { return $c }
+    }
+    return $null
+}
+
+function Get-XmlChildren {
+    param($Node, [string]$Name = '')
+    if ($null -eq $Node) { return }
+    foreach ($c in $Node.ChildNodes) {
+        if ($c.NodeType -eq [System.Xml.XmlNodeType]::Element -and (-not $Name -or $c.LocalName -eq $Name)) { $c }
+    }
+}
+
+function Get-XmlText {
+    param($Node, [string]$Name)
+    $c = Get-XmlChild $Node $Name
+    if ($null -eq $c) { return $null }
+    $t = "$($c.InnerText)".Trim()
+    if ($t -eq '') { return $null }
+    return $t
+}
+
+function Get-XmlAttr {
+    param($Node, [string]$Name)
+    if ($null -eq $Node -or $null -eq $Node.Attributes) { return $null }
+    $a = $Node.Attributes.GetNamedItem($Name)
+    if ($null -ne $a -and $a.Value -ne '') { return $a.Value }
+    return $null
+}
+
+function Get-FirstText {
+    param($Node, [string[]]$Names)
+    foreach ($n in $Names) {
+        $t = Get-XmlText $Node $n
+        if ($null -ne $t) { return $t }
+    }
+    return $null
+}
+
+function Format-SettingBool {
+    param($Text)
+    if ($Text -eq 'true') { return 'Enabled' }
+    if ($Text -eq 'false') { return 'Disabled' }
+    return $Text
+}
+
+function Limit-Text {
+    param([string]$Text, [int]$Max = 400)
+    if ($null -eq $Text) { return '' }
+    $t = ($Text -replace '\s+', ' ').Trim()
+    if ($t.Length -gt $Max) { return $t.Substring(0, $Max - 3) + '...' }
+    return $t
+}
+
+function Join-XmlValues {
+    # Text of all <Name>/<Value>/<String> children, e.g. members of a user right.
+    param($Node, [string]$ChildName, [string]$TextChild = '')
+    $values = foreach ($c in @(Get-XmlChildren $Node $ChildName)) {
+        if ($TextChild) { Get-XmlText $c $TextChild } else { "$($c.InnerText)".Trim() }
+    }
+    return (@($values | Where-Object { $_ }) -join ', ')
+}
+
+function Get-PolicyElementValue {
+    # Value of one option inside an Administrative Templates policy (drop-down, text, list, check box ...).
+    param($Element)
+    $v = Get-XmlChild $Element 'Value'
+    if ($v) {
+        $items = @(Get-XmlChildren $v 'Element')
+        if ($items.Count) {
+            $texts = foreach ($i in $items) {
+                $n = Get-XmlText $i 'Name'
+                $d = Get-XmlText $i 'Data'
+                if ($n -and $d -and $n -ne $d) { "$n=$d" } elseif ($d) { $d } else { $n }
+            }
+            return (@($texts | Where-Object { $_ }) -join ', ')
+        }
+        $strings = @(Get-XmlChildren $v 'String')
+        if ($strings.Count) { return (Join-XmlValues $v 'String') }
+        $name = Get-XmlText $v 'Name'
+        if ($name) { return $name }
+        return "$($v.InnerText)".Trim()
+    }
+    return (Get-XmlText $Element 'State')
+}
+
+function Get-LeafPairs {
+    # Fallback for unknown setting types: "Field: value" for every leaf below a node.
+    param($Node, [string]$Skip = '', [int]$Max = 25)
+    $pairs = New-Object System.Collections.Generic.List[string]
+    $nodes = New-Object System.Collections.Generic.List[object]
+    # Depth-first in document order.
+    $walk = {
+        param($n)
+        $nodes.Add($n)
+        foreach ($c in @(Get-XmlChildren $n)) { & $walk $c }
+    }
+    & $walk $Node
+    foreach ($n in $nodes) {
+        if ($pairs.Count -ge $Max) { break }
+        if ($script:XmlNoise -contains $n.LocalName) { continue }
+        if ($null -ne $n.Attributes) {
+            foreach ($a in $n.Attributes) {
+                if ($a.Prefix -eq 'xmlns' -or $a.LocalName -eq 'xmlns' -or $a.Prefix -eq 'xsi' -or $a.Value -eq '') { continue }
+                if ($script:XmlNoise -contains $a.LocalName -or $a.LocalName -eq 'cpassword') { continue }
+                $pairs.Add("$($a.LocalName)=$($a.Value)")
+            }
+        }
+        if ($n -ne $Node -and @(Get-XmlChildren $n).Count -eq 0) {
+            $t = "$($n.InnerText)".Trim()
+            if ($t -and -not ($n.LocalName -eq 'Name' -and $t -eq $Skip)) { $pairs.Add("$($n.LocalName): $t") }
+        }
+    }
+    return ($pairs -join '; ')
+}
+
+function ConvertFrom-GppItem {
+    # Group Policy Preferences item: an element with a <Properties> child (drive, printer, registry, user ...).
+    param($Item)
+    $props = Get-XmlChild $Item 'Properties'
+    $type = $Item.LocalName
+    $typeName = if ($script:GppTypeNames.ContainsKey($type)) { $script:GppTypeNames[$type] } else { $type }
+    $name = Get-XmlAttr $Item 'name'
+    if ($type -eq 'Registry') {
+        $parts = @(@((Get-XmlAttr $props 'hive'), (Get-XmlAttr $props 'key'), (Get-XmlAttr $props 'name')) | Where-Object { $_ })
+        if ($parts.Count) { $name = $parts -join '\' }
+    }
+    $flag = $null
+    $details = @()
+    $action = Get-XmlAttr $props 'action'
+    if ($action) { $details += $(if ($script:GppActions.ContainsKey($action)) { $script:GppActions[$action] } else { $action }) }
+    if ($null -ne $props) {
+        foreach ($a in $props.Attributes) {
+            if ($a.LocalName -eq 'action' -or $a.Value -eq '' -or $script:XmlNoise -contains $a.LocalName) { continue }
+            # Leave out switches that are off / unchanged and, for registry items, what is already in the name.
+            if (($a.Value -eq '0' -and $a.LocalName -ne 'value') -or $a.Value -eq 'NOCHANGE') { continue }
+            if ($type -eq 'Registry' -and @('hive', 'key', 'name') -contains $a.LocalName) { continue }
+            if ($a.LocalName -eq 'cpassword') {
+                $details += 'password stored (cpassword, readable by all domain users, MS14-025)'
+                $flag = 'cpassword'
+                continue
+            }
+            $details += "$($a.LocalName)=$($a.Value)"
+        }
+        $members = Get-XmlChild $props 'Members'
+        if ($members) {
+            $m = foreach ($x in @(Get-XmlChildren $members 'Member')) { ('{0} {1}' -f (Get-XmlAttr $x 'action'), (Get-XmlAttr $x 'name')).Trim() }
+            if (@($m).Count) { $details += 'members: ' + (@($m) -join ', ') }
+        }
+    }
+    $filters = Get-XmlChild $Item 'Filters'
+    if ($filters) {
+        $f = foreach ($x in @(Get-XmlChildren $filters)) {
+            $what = $x.LocalName -replace '^Filter', ''
+            $target = Get-XmlAttr $x 'name'
+            if (-not $target) { $target = Get-LeafPairs $x -Max 4 }
+            $neg = if ((Get-XmlAttr $x 'not') -eq '1') { 'NOT ' } else { '' }
+            ("$neg$what $target").Trim()
+        }
+        if (@($f).Count) { $details += 'targeting: ' + (@($f) -join ' AND ') }
+    }
+    if ((Get-XmlAttr $Item 'disabled') -eq '1') { $details += 'item disabled' }
+    $label = if ($name) { "${typeName}: $name" } else { $typeName }
+    return [ordered]@{ name = $label; value = ($details -join '; '); flag = $flag; gpp = $true }
+}
+
+function ConvertFrom-SettingNode {
+    # One child of an <Extension> element -> zero or more settings.
+    param($Node)
+    $ln = $Node.LocalName
+    switch ($ln) {
+        'Policy' {
+            $name = Get-XmlText $Node 'Name'
+            $cat = Get-XmlText $Node 'Category'
+            $parts = @(Get-XmlText $Node 'State')
+            foreach ($c in @(Get-XmlChildren $Node)) {
+                if (@('Name', 'State', 'Explain', 'Supported', 'Category', 'Text', 'Comment') -contains $c.LocalName) { continue }
+                $l = Get-XmlText $c 'Name'
+                if ($l) { $l = $l.Trim().TrimEnd(':').Trim() }
+                $val = Get-PolicyElementValue $c
+                if ($l -and "$val" -ne '') { $parts += "${l}: $val" }
+                elseif ("$val" -ne '') { $parts += $val }
+            }
+            [ordered]@{ name = $(if ($cat) { "$cat > $name" } else { $name }); value = (@($parts | Where-Object { $_ }) -join '; ') }
+            return
+        }
+        'RegistrySetting' {
+            $key = Get-XmlText $Node 'KeyPath'
+            $v = Get-XmlChild $Node 'Value'
+            $vn = Get-XmlText $v 'Name'
+            $data = $null
+            foreach ($c in @(Get-XmlChildren $v)) { if ($c.LocalName -ne 'Name') { $data = "$($c.InnerText)".Trim(); break } }
+            $label = if ($vn) { "$key\$vn" } else { $key }
+            [ordered]@{ name = "Extra registry settings > $label"; value = "$data" }
+            return
+        }
+        'Account' {
+            $raw = Get-XmlText $Node 'Name'
+            $friendly = if ($script:AccountPolicyNames.ContainsKey($raw)) { $script:AccountPolicyNames[$raw] } else { $raw }
+            $type = Get-XmlText $Node 'Type'
+            $val = Get-FirstText $Node 'SettingNumber', 'SettingString'
+            if ($null -eq $val) { $val = Format-SettingBool (Get-XmlText $Node 'SettingBoolean') }
+            [ordered]@{ name = $(if ($type) { "$type policy > $friendly" } else { $friendly }); value = "$val" }
+            return
+        }
+        'SecurityOptions' {
+            $display = Get-XmlChild $Node 'Display'
+            $label = Get-XmlText $display 'Name'
+            if (-not $label) { $label = Get-FirstText $Node 'SystemAccessPolicyName', 'KeyName' }
+            $value = $null
+            if ($display) {
+                $b = Get-XmlText $display 'DisplayBoolean'
+                if ($null -ne $b) { $value = Format-SettingBool $b }
+                if ($null -eq $value) { $value = Get-FirstText $display 'DisplayNumber', 'DisplayString' }
+                if ($null -eq $value -and (Get-XmlChild $display 'DisplayStrings')) { $value = Join-XmlValues (Get-XmlChild $display 'DisplayStrings') 'Value' }
+                if ($null -eq $value -and (Get-XmlChild $display 'DisplayFields')) {
+                    $value = (@(foreach ($f in @(Get-XmlChildren (Get-XmlChild $display 'DisplayFields') 'Field')) {
+                                '{0}: {1}' -f (Get-XmlText $f 'Name'), (Get-XmlText $f 'Value') }) -join '; ')
+                }
+                $units = Get-XmlText $display 'Units'
+                if ($null -ne $value -and $units) { $value = "$value $units" }
+            }
+            if ($null -eq $value) { $value = Get-FirstText $Node 'SettingNumber', 'SettingString' }
+            if ($null -eq $value -and (Get-XmlChild $Node 'SettingBoolean')) { $value = Format-SettingBool (Get-XmlText $Node 'SettingBoolean') }
+            if ($null -eq $value -and (Get-XmlChild $Node 'SettingStrings')) { $value = Join-XmlValues (Get-XmlChild $Node 'SettingStrings') 'Value' }
+            [ordered]@{ name = "Security options > $label"; value = "$value" }
+            return
+        }
+        'UserRightsAssignment' {
+            $members = Join-XmlValues $Node 'Member' 'Name'
+            [ordered]@{ name = 'User rights > ' + (Get-XmlText $Node 'Name'); value = $(if ($members) { $members } else { '(no one)' }) }
+            return
+        }
+        'Audit' {
+            $s = (Get-XmlText $Node 'SuccessAttempts') -eq 'true'
+            $f = (Get-XmlText $Node 'FailureAttempts') -eq 'true'
+            $v = if ($s -and $f) { 'Success, Failure' } elseif ($s) { 'Success' } elseif ($f) { 'Failure' } else { 'No auditing' }
+            [ordered]@{ name = 'Audit policy > ' + (Get-XmlText $Node 'Name'); value = $v }
+            return
+        }
+        'AuditSetting' {
+            $map = @{ '0' = 'No auditing'; '1' = 'Success'; '2' = 'Failure'; '3' = 'Success and Failure' }
+            $raw = Get-XmlText $Node 'SettingValue'
+            [ordered]@{ name = (Get-XmlText $Node 'SubcategoryName'); value = $(if ($map.ContainsKey("$raw")) { $map["$raw"] } else { "$raw" }) }
+            return
+        }
+        'EventLog' {
+            $val = Get-FirstText $Node 'SettingNumber', 'SettingString'
+            if ($null -eq $val) { $val = Format-SettingBool (Get-XmlText $Node 'SettingBoolean') }
+            [ordered]@{ name = 'Event log > {0} > {1}' -f (Get-XmlText $Node 'Log'), (Get-XmlText $Node 'Name'); value = "$val" }
+            return
+        }
+        'RestrictedGroups' {
+            $group = Get-XmlText (Get-XmlChild $Node 'GroupName') 'Name'
+            $parts = @()
+            $m = Join-XmlValues $Node 'Member' 'Name'
+            $of = Join-XmlValues $Node 'Memberof' 'Name'
+            if ($m) { $parts += "members: $m" }
+            if ($of) { $parts += "member of: $of" }
+            [ordered]@{ name = "Restricted groups > $group"; value = $(if ($parts.Count) { $parts -join '; ' } else { '(no members)' }) }
+            return
+        }
+        'SystemServices' {
+            [ordered]@{ name = 'System services > ' + (Get-XmlText $Node 'Name'); value = "$(Get-XmlText $Node 'StartupMode')" }
+            return
+        }
+        'Script' {
+            $type = Get-XmlText $Node 'Type'
+            $cmd = Get-XmlText $Node 'Command'
+            $params = Get-XmlText $Node 'Parameters'
+            [ordered]@{ name = "$type script > $cmd"; value = $(if ($params) { "parameters: $params" } else { 'no parameters' }) }
+            return
+        }
+    }
+
+    # Group Policy Preferences: every element below this node that has a <Properties> child.
+    $gpp = New-Object System.Collections.Generic.List[object]
+    $find = {
+        param($n)
+        if (Get-XmlChild $n 'Properties') { $gpp.Add($n); return }
+        foreach ($c in @(Get-XmlChildren $n)) { & $find $c }
+    }
+    & $find $Node
+    if ($gpp.Count -gt 0) {
+        foreach ($item in $gpp) { ConvertFrom-GppItem $item }
+        return
+    }
+
+    # Anything else: one generic entry.
+    $label = Get-XmlText $Node 'Name'
+    if (-not $label) { $label = Get-XmlAttr $Node 'name' }
+    [ordered]@{ name = $(if ($label) { "$ln > $label" } else { $ln }); value = (Get-LeafPairs $Node -Skip $label) }
+}
+
+function Add-SettingKeys {
+    # Stable key per setting (side|area|name, numbered when a name repeats), used to diff runs.
+    param($Settings)
+    $seen = @{}
+    foreach ($s in $Settings) {
+        $k = '{0}|{1}|{2}' -f $s.side, $s.area, $s.name
+        $lower = $k.ToLowerInvariant()
+        if ($seen.ContainsKey($lower)) { $seen[$lower]++; $k = '{0} #{1}' -f $k, $seen[$lower] } else { $seen[$lower] = 1 }
+        $s.key = $k
+    }
+}
+
+function ConvertFrom-GpoReportXml {
+    <#
+        Turns the XML of Get-GPOReport into a flat list of settings:
+        key, side (Computer/User), area (Administrative Templates, Security Settings, Preferences: Drive Maps ...),
+        name and value, plus flag = 'cpassword' for Preferences items with a stored password.
+    #>
+    param([string]$Xml)
+    if ([string]::IsNullOrWhiteSpace($Xml)) { return , @() }
+    $doc = New-Object System.Xml.XmlDocument
+    $doc.LoadXml(($Xml -replace '^\s*<\?xml[^>]*\?>', ''))
+    $settings = New-Object System.Collections.Generic.List[object]
+    foreach ($side in 'Computer', 'User') {
+        $sideNode = Get-XmlChild $doc.DocumentElement $side
+        foreach ($ext in @(Get-XmlChildren $sideNode 'ExtensionData')) {
+            $extName = Get-XmlText $ext 'Name'
+            $extNode = Get-XmlChild $ext 'Extension'
+            if ($null -eq $extNode) { continue }
+            $area = if ($script:AreaNames.ContainsKey("$extName")) { $script:AreaNames["$extName"] } elseif ($extName) { $extName } else { 'Other' }
+            foreach ($node in @(Get-XmlChildren $extNode)) {
+                foreach ($item in @(ConvertFrom-SettingNode $node)) {
+                    if ($null -eq $item -or -not $item.name) { continue }
+                    $itemArea = if ($item.Contains('gpp') -and $item.gpp) { "Preferences: $area" } else { $area }
+                    $s = [ordered]@{
+                        key   = $null
+                        side  = $side
+                        area  = $itemArea
+                        name  = (Limit-Text $item.name 300)
+                        value = (Limit-Text $item.value 600)
+                    }
+                    if ($item.Contains('flag') -and $item.flag) { $s.flag = $item.flag }
+                    $settings.Add($s)
+                }
+            }
+        }
+    }
+    Add-SettingKeys $settings
+    return , $settings.ToArray()
+}
+
+function Get-StoredSettings {
+    # Settings of a GPO from the data folder: settings.json, or parsed from report.xml (older versions).
+    param([string]$GpoDir)
+    $json = Join-Path $GpoDir 'settings.json'
+    if (Test-Path -LiteralPath $json) { return , (Read-JsonArray $json) }
+    $xml = Join-Path $GpoDir 'report.xml'
+    if (Test-Path -LiteralPath $xml) {
+        try { return , (ConvertFrom-GpoReportXml ([IO.File]::ReadAllText($xml, $script:Utf8NoBom))) }
+        catch { Write-Log "Could not read settings from ${xml}: $($_.Exception.Message)" 'WARN' }
+    }
+    return , @()
+}
+
+function Compare-GpoSettings {
+    # Returns added / removed / modified settings between two lists (matched by key).
+    param($Old, $New)
+    $o = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::Ordinal)
+    $n = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::Ordinal)
+    foreach ($s in (Get-Items $Old)) { if ($s.key) { $o[[string]$s.key] = $s } }
+    foreach ($s in (Get-Items $New)) { if ($s.key) { $n[[string]$s.key] = $s } }
+    $changes = New-Object System.Collections.Generic.List[object]
+    foreach ($s in (Get-Items $New)) {
+        $k = [string]$s.key
+        if (-not $k) { continue }
+        if (-not $o.ContainsKey($k)) {
+            $changes.Add([ordered]@{ change = 'added'; side = $s.side; area = $s.area; name = $s.name; old = $null; new = $s.value })
+        }
+        elseif ("$($o[$k].value)" -cne "$($s.value)") {
+            $changes.Add([ordered]@{ change = 'modified'; side = $s.side; area = $s.area; name = $s.name; old = $o[$k].value; new = $s.value })
+        }
+    }
+    foreach ($s in (Get-Items $Old)) {
+        $k = [string]$s.key
+        if ($k -and -not $n.ContainsKey($k)) {
+            $changes.Add([ordered]@{ change = 'removed'; side = $s.side; area = $s.area; name = $s.name; old = $s.value; new = $null })
+        }
+    }
+    return , $changes.ToArray()
+}
+
+function Format-SettingChange {
+    param($Change, [int]$Max = 80)
+    $shortName = ($Change.name -split ' > ')[-1]
+    switch ($Change.change) {
+        'added' { return "added $shortName ($(Limit-Text $Change.new $Max))" }
+        'removed' { return "removed $shortName" }
+        default { return "${shortName}: '$(Limit-Text $Change.old $Max)' -> '$(Limit-Text $Change.new $Max)'" }
+    }
+}
+
+function Add-SettingChanges {
+    # Attaches setting-level changes to the SettingsChanged events (creates one if the version did not move).
+    param($Events, [hashtable]$Diffs, [hashtable]$Gpos, [string]$RunIso)
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($e in (Get-Items $Events)) { $list.Add($e) }
+    foreach ($id in @($Diffs.Keys | Sort-Object)) {
+        $changes = Get-Items $Diffs[$id]
+        if ($changes.Count -eq 0) { continue }
+        $ev = $null
+        foreach ($e in $list) { if ($e.gpoId -eq $id -and $e.type -eq 'SettingsChanged') { $ev = $e; break } }
+        if ($null -eq $ev) {
+            $g = $Gpos[$id]
+            $time = if ($g -and $g.modified) { $g.modified } else { $RunIso }
+            $ev = New-ActivityEntry 'SettingsChanged' 'Settings changed' $time $id $(if ($g) { $g.name } else { $null })
+            $list.Add($ev)
+        }
+        $ev.changes = $changes
+        if ($changes.Count -le 2) {
+            $summary = (@($changes | ForEach-Object { Format-SettingChange $_ }) -join '; ')
+        }
+        else {
+            $counts = @()
+            foreach ($kind in 'added', 'modified', 'removed') {
+                $c = @($changes | Where-Object { $_.change -eq $kind }).Count
+                if ($c) { $counts += "$c $kind" }
+            }
+            $summary = '{0} settings ({1})' -f $changes.Count, ($counts -join ', ')
+        }
+        $ev.detail = "$($ev.detail). $summary"
+    }
+    return , $list.ToArray()
+}
+
+#endregion
+
 #region Comparison and health -------------------------------------------------
 
 function New-ActivityEntry {
@@ -346,6 +813,7 @@ function New-ActivityEntry {
         target   = $Target
         targetDn = $TargetDn
         detail   = $Detail
+        changes  = @()
         by       = @()
     }
 }
@@ -512,7 +980,7 @@ function Compare-GpoState {
 }
 
 function Get-HealthFindings {
-    param([hashtable]$CurGpos, $Soms)
+    param([hashtable]$CurGpos, $Soms, [hashtable]$Settings = @{})
     $findings = New-Object System.Collections.Generic.List[object]
     $add = {
         param($severity, $gpo, $message)
@@ -552,6 +1020,12 @@ function Get-HealthFindings {
         if ($g.status -eq 'ComputerSettingsDisabled' -and [int]$g.computerVersionAd -gt 0) {
             & $add 'info' $g 'Computer side is disabled but contains computer settings'
         }
+        if ($Settings.ContainsKey($g.id)) {
+            $secrets = @((Get-Items $Settings[$g.id]) | Where-Object { $_.flag -eq 'cpassword' })
+            if ($secrets.Count) {
+                & $add 'warning' $g ('Contains {0} Group Policy Preferences password(s) (cpassword): every domain user can read and decrypt them (MS14-025)' -f $secrets.Count)
+            }
+        }
     }
     foreach ($s in (Get-Items $Soms)) {
         foreach ($l in (Get-Items $s.links)) {
@@ -576,15 +1050,47 @@ function New-CommitMessage {
         param($e)
         $who = if ((Get-Items $e.by).Count) { ' (by ' + ((Get-Items $e.by) -join ', ') + ')' } else { '' }
         $subject = if ($e.gpoName) { "$($e.gpoName): " } else { '' }
-        return "$subject$($e.detail)$who"
+        $detail = "$($e.detail)"
+        $n = (Get-Items $e.changes).Count
+        if ($n) {
+            # The setting lines follow below, so keep only the first sentence here.
+            $i = $detail.IndexOf('. ')
+            if ($i -gt 0) { $detail = $detail.Substring(0, $i) }
+            $detail += $(if ($n -eq 1) { ', 1 setting' } else { ", $n settings" })
+        }
+        return "$subject$detail$who"
     }
-    if ($list.Count -eq 1) { return (& $line $list[0]) }
+    $settingLines = {
+        param($e, [string]$Indent)
+        $out = @()
+        $changes = Get-Items $e.changes
+        foreach ($c in @($changes | Select-Object -First 25)) {
+            $mark = switch ($c.change) { 'added' { '+' } 'removed' { '-' } default { '~' } }
+            $txt = switch ($c.change) {
+                'added' { "$($c.name) = $(Limit-Text $c.new 120)" }
+                'removed' { "$($c.name) (was $(Limit-Text $c.old 120))" }
+                default { "$($c.name): $(Limit-Text $c.old 120) -> $(Limit-Text $c.new 120)" }
+            }
+            $out += "$Indent$mark [$($c.side)] $($c.area) > $txt"
+        }
+        if ($changes.Count -gt 25) { $out += "$Indent... and $($changes.Count - 25) more settings" }
+        return , $out
+    }
+    if ($list.Count -eq 1) {
+        $lines = & $settingLines $list[0] ''
+        if ($lines.Count -eq 0) { return (& $line $list[0]) }
+        return ((& $line $list[0]) + "`n`n" + ($lines -join "`n"))
+    }
     $gpoNames = @($list | ForEach-Object { $_.gpoName } | Where-Object { $_ -and $_ -notlike '{*' } | Sort-Object -Unique)
     $others = @($list | Where-Object { -not $_.gpoName -or $_.gpoName -like '{*' } | ForEach-Object { $_.target } | Where-Object { $_ } | Sort-Object -Unique)
     $names = @($gpoNames + @($others | Where-Object { $gpoNames -notcontains $_ }))
     $subject = 'GPO backup: {0} changes ({1})' -f $list.Count, (($names | Select-Object -First 4) -join ', ')
     if ($names.Count -gt 4) { $subject = $subject.TrimEnd(')') + ', ...)' }
-    $body = @($list | Select-Object -First 100 | ForEach-Object { '- ' + (& $line $_) })
+    $body = @()
+    foreach ($e in @($list | Select-Object -First 100)) {
+        $body += '- ' + (& $line $e)
+        $body += & $settingLines $e '    '
+    }
     if ($list.Count -gt 100) { $body += "- ... and $($list.Count - 100) more" }
     return ($subject + "`n`n" + ($body -join "`n"))
 }
@@ -597,7 +1103,7 @@ function New-RepoReadme {
     [void]$sb.AppendLine()
     [void]$sb.AppendLine("Written by GpoBackup.ps1 on $env:COMPUTERNAME. Last update: $RunIso (UTC).")
     [void]$sb.AppendLine()
-    [void]$sb.AppendLine('Each GPO lives in `gpos/<GUID>/`: `gpo.json` (metadata, links, permissions), `report.xml` (settings) and `backup/` (native Backup-GPO backup).')
+    [void]$sb.AppendLine('Each GPO lives in `gpos/<GUID>/`: `gpo.json` (metadata, links, permissions), `settings.json` (readable settings), `report.xml` (full settings report) and `backup/` (native Backup-GPO backup).')
     [void]$sb.AppendLine()
     [void]$sb.AppendLine('Restore: `Restore-GPO -Guid <GUID> -Path <clone>\gpos\<GUID>\backup`')
     [void]$sb.AppendLine()
@@ -838,6 +1344,8 @@ function Invoke-GpoBackup {
     $liveGpos = @(Get-GPO -All @gpParams | Sort-Object { $_.DisplayName })
     Write-Log "$($liveGpos.Count) GPOs found"
     $current = @{}
+    $settingsById = @{}
+    $settingDiffs = @{}
     $backedUp = 0
     foreach ($g in $liveGpos) {
         $id = $g.Id.ToString().ToLowerInvariant()
@@ -897,15 +1405,40 @@ function Invoke-GpoBackup {
 
         # Settings report (links and read time stripped, so it only changes when the GPO changes)
         $xmlFile = Join-Path $gpoDir 'report.xml'
+        $settingsFile = Join-Path $gpoDir 'settings.json'
+        $oldSettings = $null
+        if ($changed -and $null -ne $prev) { $oldSettings = Get-StoredSettings -GpoDir $gpoDir }
+        $newXml = $null
         if ($changed -or -not (Test-Path -LiteralPath $xmlFile)) {
             try {
                 $xml = [string](Get-GPOReport -Guid $g.Id -ReportType Xml @gpParams)
                 $xml = $xml -replace '<ReadTime>[^<]*</ReadTime>\s*', ''
                 $xml = $xml -replace '(?s)\s*<LinksTo>.*?</LinksTo>', ''
                 $xml = $xml -replace 'encoding="utf-16"', 'encoding="utf-8"'
-                Write-TextFile -Path $xmlFile -Text (($xml -replace "`r`n", "`n").TrimEnd() + "`n")
+                $newXml = ($xml -replace "`r`n", "`n").TrimEnd() + "`n"
+                Write-TextFile -Path $xmlFile -Text $newXml
             }
             catch { Write-Log "Settings report of '$($g.DisplayName)' failed: $($_.Exception.Message)" 'WARN' }
+        }
+
+        # Readable settings list (settings.json) and what changed since the last run
+        $settings = @()
+        $parsed = $false
+        if ($null -ne $newXml) {
+            try { $settings = ConvertFrom-GpoReportXml $newXml; $parsed = $true }
+            catch {
+                Write-Log "Settings of '$($g.DisplayName)' could not be parsed: $($_.Exception.Message)" 'WARN'
+                if (Test-Path -LiteralPath $settingsFile) { $settings = Read-JsonArray $settingsFile }
+            }
+        }
+        else { $settings = Get-StoredSettings -GpoDir $gpoDir }
+        if ($parsed -or -not (Test-Path -LiteralPath $settingsFile)) {
+            Write-JsonFile -Path $settingsFile -Object @($settings)
+        }
+        $settingsById[$id] = @($settings)
+        if ($parsed -and $null -ne $oldSettings) {
+            $diff = Compare-GpoSettings -Old $oldSettings -New $settings
+            if ($diff.Count -gt 0) { $settingDiffs[$id] = $diff }
         }
 
         if ($htmlSettings) {
@@ -949,6 +1482,7 @@ function Invoke-GpoBackup {
             Write-JsonFile -Path (Join-Path (Join-Path $gposDir $id) 'gpo.json') -Object $p
             Write-Log "GPO '$($p.name)' ($id) no longer exists, marked as deleted"
         }
+        $settingsById[$id] = Get-StoredSettings -GpoDir (Join-Path $gposDir $id)
         $allGpos.Add($p)
     }
 
@@ -960,6 +1494,7 @@ function Invoke-GpoBackup {
     else {
         $newEvents = Compare-GpoState -PrevGpos $prevGpos -CurGpos $current -PrevSoms $prevSoms -CurSoms $soms `
             -PrevWmi $prevWmi -CurWmi $wmiFilters -RunIso $runIso
+        $newEvents = Add-SettingChanges -Events $newEvents -Diffs $settingDiffs -Gpos $current -RunIso $runIso
     }
 
     if ($auditEnabled -and -not $isFirstRun -and $newEvents.Count -gt 0) {
@@ -985,7 +1520,7 @@ function Invoke-GpoBackup {
         $cutoff = $runTime.AddDays(-$activityRetention).ToString('yyyy-MM-ddTHH:mm:ssZ')
         $allActivity = @($allActivity | Where-Object { "$($_.time)" -ge $cutoff })
     }
-    $health = Get-HealthFindings -CurGpos $current -Soms $soms
+    $health = Get-HealthFindings -CurGpos $current -Soms $soms -Settings $settingsById
 
     # --- Data files (the Git repository)
     Write-JsonFile -Path (Join-Path $script:DataPath 'links.json') -Object $soms
@@ -1026,6 +1561,7 @@ function Invoke-GpoBackup {
         soms                = $soms
         wmiFilters          = $wmiFilters
         health              = $health
+        settings            = $settingsById
         activity            = @($allActivity | Select-Object -First 5000)
     }
     New-HtmlReport -TemplatePath $templatePath -OutputPath (Join-Path $reportPath 'index.html') -Data $reportData

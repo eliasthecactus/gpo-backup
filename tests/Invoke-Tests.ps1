@@ -18,7 +18,7 @@ function Assert-Equal {
 function Assert-True { param([bool]$Condition, [string]$Name) Assert-Equal $Condition $true $Name }
 
 Write-Host 'Scripts parse'
-foreach ($f in 'GpoBackup.ps1', 'Install-GpoBackupTask.ps1', 'tests/New-SampleReport.ps1') {
+foreach ($f in 'GpoBackup.ps1', 'Install-GpoBackupTask.ps1', 'tests/New-SampleReport.ps1', 'tests/Invoke-Tests.ps1') {
     $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $f), [ref]$null, [ref]$errors)
     Assert-Equal $errors.Count 0 "$f has no syntax errors"
@@ -119,6 +119,90 @@ $one = $events[0]; $one.by = @('CONTOSO\jdoe')
 Assert-Equal (New-CommitMessage -Events @($one) -IsFirstRun $false -GpoCount 4) "Browser settings: Renamed from 'Browser' to 'Browser settings' (by CONTOSO\jdoe)" 'single change with user'
 $subject = (New-CommitMessage -Events $events -IsFirstRun $false -GpoCount 4).Split("`n")[0]
 Assert-True ($subject -like 'GPO backup: 15 changes (Browser settings, Drive mappings,*') "summary subject ($subject)"
+
+Write-Host 'Settings parser (fixtures in tests/fixtures)'
+$fixtures = Join-Path $PSScriptRoot 'fixtures'
+function Read-Fixture($name) { [IO.File]::ReadAllText((Join-Path $fixtures $name)) }
+function Find-Setting($list, $side, $nameLike) { @($list | Where-Object { $_.side -eq $side -and $_.name -like $nameLike })[0] }
+
+$edge = ConvertFrom-GpoReportXml (Read-Fixture 'microsoft-edge.xml')
+Assert-Equal $edge.Count 9 'Edge: 9 settings (6 computer, 3 user)'
+Assert-Equal (Find-Setting $edge 'Computer' '*Configure the home page URL').value 'Enabled; Home page URL: https://intranet.contoso.local' 'ADMX text box'
+Assert-Equal (Find-Setting $edge 'Computer' '*Configure the home page URL').area 'Administrative Templates' 'Registry extension shown as Administrative Templates'
+Assert-Equal (Find-Setting $edge 'Computer' '*Configure the home page URL').name 'Microsoft Edge/Startup, home page and new tab page > Configure the home page URL' 'category in the name'
+Assert-Equal (Find-Setting $edge 'Computer' '*Microsoft Edge startup').value 'Enabled; Action to take on startup: Open a list of URLs' 'ADMX drop-down'
+Assert-True ((Find-Setting $edge 'Computer' '*installed silently').value -like '*odfafepnkmbhccpbejgmiehpchacaeak*, gighmmpiobklfepjocnamgkkbiglidom') 'ADMX list box'
+Assert-Equal (Find-Setting $edge 'Computer' '*HTTPS warning page').value 'Disabled' 'ADMX disabled policy'
+Assert-Equal (Find-Setting $edge 'Computer' 'Extra registry settings*').value '1' 'extra registry setting'
+Assert-Equal (Find-Setting $edge 'User' '*new tab page URL').value 'Enabled; New tab page URL: https://intranet.contoso.local/start' 'user side, trailing colon removed'
+Assert-Equal (Find-Setting $edge 'User' '*Edge closes').value 'Enabled; Also delete cookies: Disabled' 'ADMX check box'
+Assert-Equal @($edge | ForEach-Object { $_.key } | Sort-Object -Unique).Count $edge.Count 'keys are unique'
+
+$ddp = ConvertFrom-GpoReportXml (Read-Fixture 'default-domain-policy.xml')
+Assert-Equal (Find-Setting $ddp 'Computer' '*Minimum password length').value '14' 'account policy number'
+Assert-Equal (Find-Setting $ddp 'Computer' '*Minimum password length').name 'Password policy > Minimum password length' 'account policy friendly name'
+Assert-Equal (Find-Setting $ddp 'Computer' '*complexity requirements').value 'Enabled' 'account policy boolean'
+Assert-Equal (Find-Setting $ddp 'Computer' 'Kerberos policy*').value '10' 'Kerberos policy'
+Assert-Equal (Find-Setting $ddp 'Computer' 'Event log*').name 'Event log > Security > MaximumLogSize' 'event log setting'
+
+$base = ConvertFrom-GpoReportXml (Read-Fixture 'security-baseline.xml')
+Assert-Equal $base.Count 15 'baseline: 15 settings'
+Assert-Equal (Find-Setting $base 'Computer' '*LAN Manager authentication level').value 'Send NTLMv2 response only. Refuse LM & NTLM' 'security option text'
+Assert-Equal (Find-Setting $base 'Computer' '*inactivity limit').value '900 seconds' 'security option number with unit'
+Assert-Equal (Find-Setting $base 'Computer' '*Digitally sign communications (always)').value 'Enabled' 'security option boolean'
+Assert-True ((Find-Setting $base 'Computer' '*Remotely accessible registry paths').value -like '*ProductOptions, Software*') 'security option list'
+Assert-Equal (Find-Setting $base 'Computer' '*EnableGuestAccount').value '0' 'system access policy'
+Assert-Equal (Find-Setting $base 'Computer' '*SeDenyNetworkLogonRight').value 'NT AUTHORITY\Local account and member of Administrators group, BUILTIN\Guests' 'user right members'
+Assert-Equal (Find-Setting $base 'Computer' '*SeTcbPrivilege').value '(no one)' 'user right without members'
+Assert-Equal (Find-Setting $base 'Computer' 'System services*').value 'Disabled' 'service startup mode'
+Assert-Equal (Find-Setting $base 'Computer' 'Audit policy*').value 'Success, Failure' 'legacy audit policy'
+Assert-Equal (Find-Setting $base 'Computer' 'Restricted groups*').value 'members: CONTOSO\GG-Helpdesk' 'restricted group'
+Assert-Equal (Find-Setting $base 'Computer' 'Audit Credential Validation').value 'Success and Failure' 'advanced audit'
+Assert-Equal (Find-Setting $base 'Computer' 'Audit Credential Validation').area 'Advanced Audit Policy' 'advanced audit area'
+Assert-True ((Find-Setting $base 'Computer' '*Attack Surface Reduction rules').value -like '*56a863a9-875e-4185-98a7-b882c64b5ce5=1*') 'list box with name=value'
+
+$pref = ConvertFrom-GpoReportXml (Read-Fixture 'preferences.xml')
+$user = Find-Setting $pref 'Computer' 'Local user: kiosk'
+Assert-Equal $user.area 'Preferences: Local Users and Groups' 'preferences area'
+Assert-Equal $user.flag 'cpassword' 'stored GPP password is flagged'
+Assert-True (-not ($user.value -like '*j1Uyj3Vx8*')) 'cpassword value is never copied into the settings'
+Assert-True ((Find-Setting $pref 'Computer' 'Local group:*').value -like '*members: ADD CONTOSO\GG-Kiosk-Admins, REMOVE kiosk*') 'GPP group members'
+$drive = Find-Setting $pref 'User' 'Drive: K:'
+Assert-Equal $drive.value 'Update; path=\\fs01.contoso.local\kiosk$; label=Kiosk; useLetter=1; letter=K; targeting: Group CONTOSO\GG-Kiosk-Users' 'GPP drive with item-level targeting'
+Assert-True ((Find-Setting $pref 'User' 'Shared printer:*').value -like 'Replace; path=\\print01.contoso.local\Kiosk-Printer*item disabled') 'GPP printer, disabled item'
+Assert-Equal (Find-Setting $pref 'User' 'Registry:*').name 'Registry: HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoControlPanel' 'GPP registry item inside a collection'
+Assert-Equal (Find-Setting $pref 'User' 'Registry:*').value 'Update; type=REG_DWORD; value=00000001' 'GPP registry value'
+Assert-Equal (Find-Setting $pref 'User' 'Logon script*').value 'parameters: -Mode Kiosk' 'logon script'
+Assert-True ((Find-Setting $pref 'User' 'Folder*').value -like '*DestinationPath: \\fs01.contoso.local\kiosk$\Documents*') 'unknown extension falls back to field list'
+
+Write-Host 'Setting changes'
+$edgeXml = Read-Fixture 'microsoft-edge.xml'
+$edgeNew = $edgeXml.Replace('<q1:Value>https://intranet.contoso.local</q1:Value>', '<q1:Value>https://portal.contoso.local</q1:Value>')
+$edgeNew = [regex]::Replace($edgeNew, '(?s)<q2:Policy>\s*<q2:Name>Enable saving passwords.*?</q2:Policy>', '')
+$edgeNew = $edgeNew.Replace('<q1:Name>Allow users to proceed from the HTTPS warning page</q1:Name>', '<q1:Name>Block third party cookies</q1:Name>')
+$diff = Compare-GpoSettings -Old $edge -New (ConvertFrom-GpoReportXml $edgeNew)
+Assert-Equal $diff.Count 4 'diff: 1 modified, 1 added, 2 removed'
+$mod = @($diff | Where-Object { $_.change -eq 'modified' })[0]
+Assert-Equal "$($mod.old) => $($mod.new)" 'Enabled; Home page URL: https://intranet.contoso.local => Enabled; Home page URL: https://portal.contoso.local' 'diff: old and new value'
+Assert-Equal @($diff | Where-Object { $_.change -eq 'added' })[0].name 'Microsoft Edge > Block third party cookies' 'diff: added setting'
+Assert-Equal (Compare-GpoSettings -Old $edge -New $edge).Count 0 'diff: same settings, no changes'
+$roundTrip = ConvertTo-Json -InputObject $edge -Depth 5 | ConvertFrom-Json
+Assert-Equal (Compare-GpoSettings -Old $roundTrip -New $edge).Count 0 'diff: settings read back from settings.json match'
+
+$evs = @((New-ActivityEntry 'SettingsChanged' 'Settings changed: computer settings v6 -> v7' '2026-12-01T10:00:00Z' 'e9f' 'Microsoft Edge Settings'))
+$attached = Add-SettingChanges -Events $evs -Diffs @{ 'e9f' = @($mod); 'abc' = $diff } -Gpos @{ 'abc' = [ordered]@{ name = 'Other'; modified = '2026-12-02T10:00:00Z' } } -RunIso '2026-12-07T06:00:00Z'
+Assert-Equal $attached.Count 2 'changes: event created when the version did not move'
+Assert-Equal $attached[0].detail "Settings changed: computer settings v6 -> v7. Configure the home page URL: 'Enabled; Home page URL: https://intranet.contoso.local' -> 'Enabled; Home page URL: https://portal.contoso.local'" 'changes: detail names the setting'
+Assert-Equal $attached[1].detail 'Settings changed. 4 settings (1 added, 1 modified, 2 removed)' 'changes: summary for many changes'
+$msg = New-CommitMessage -Events @($attached[0]) -IsFirstRun $false -GpoCount 1
+Assert-Equal $msg.Split("`n")[0] 'Microsoft Edge Settings: Settings changed: computer settings v6 -> v7, 1 setting' 'commit: short subject with the number of settings'
+Assert-True ($msg.Contains("`n`n~ [Computer] Administrative Templates > Microsoft Edge/Startup, home page and new tab page > Configure the home page URL: Enabled; Home page URL: https://intranet.contoso.local -> Enabled; Home page URL: https://portal.contoso.local")) 'commit: body lists the setting with old and new value'
+$multi = New-CommitMessage -Events $attached -IsFirstRun $false -GpoCount 2
+Assert-True ($multi.Contains("- Other: Settings changed, 4 settings`n    ~ [Computer] ") -and $multi.Contains("`n    + [Computer] Administrative Templates > Microsoft Edge > Block third party cookies = Disabled")) 'commit: settings indented under their GPO'
+
+$prefGpo = [ordered]@{ id = 'kiosk'; name = 'Kiosk'; status = 'AllSettingsEnabled'; userVersionAd = 1; userVersionSysvol = 1; computerVersionAd = 1; computerVersionSysvol = 1; permissions = @($apply); links = @([ordered]@{ enabled = $true }) }
+$h2 = Get-HealthFindings -CurGpos @{ kiosk = $prefGpo } -Soms @() -Settings @{ kiosk = $pref }
+Assert-True (@($h2 | Where-Object { $_.message -like '*cpassword*MS14-025*' }).Count -eq 1) 'health: stored GPP password'
 
 Write-Host 'Report and README'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('gpobackup-test-' + [guid]::NewGuid().ToString('N'))

@@ -16,19 +16,20 @@ One PowerShell script, one config file, one scheduled task on your domain contro
 Every run (e.g. every 4 hours) the script:
 
 - **backs up** every GPO with `Backup-GPO`, so it can be restored with `Restore-GPO`
-- **records the settings** of every GPO (`Get-GPOReport` XML), its versions, status, owner, WMI filter and permissions (including security filtering)
+- **shows the settings** of every GPO as a readable list (Administrative Templates, Security Settings, Advanced Audit, Preferences, Scripts, ...) and lets you **search all settings of all GPOs** at once ("which GPO sets the home page?")
+- records versions, status, owner, WMI filter and permissions (including security filtering)
 - **records every link** on the domain, OUs and sites: enabled or disabled, enforced, link order, blocked inheritance
 - **compares** the result with the previous run and writes a change history:
-  GPO created / deleted / renamed / restored, settings changed (with version numbers), status changed, permissions changed, WMI filter assigned,
+  GPO created / deleted / renamed / restored, **which settings changed** (old and new value), status changed, permissions changed, WMI filter assigned,
   link added / removed / enabled / disabled / enforced, link order changed, inheritance blocked, WMI filters created / modified / deleted
 - **finds out who** made a change (optional, from Security event 5136 on the DCs)
 - **commits and pushes** everything to a Git repository (Gitea, GitHub, GitLab, ...) so every revision is kept, with readable commit messages like
   `Drive Mappings: Link at contoso.local/Users/Finance disabled (by CONTOSO\luca.rossi)`
 - **builds an HTML report** (`report\index.html`): a single file that works offline
 
-| GPO details, versions, links, permissions, history | All links per location |
+| GPO page: history with changed settings, all settings, links, permissions | Search all settings of all GPOs |
 |---|---|
-| ![GPO detail](docs/images/gpo-detail.png) | ![Links](docs/images/links.png) |
+| ![GPO detail](docs/images/gpo-detail.png) | ![Settings search](docs/images/settings-search.png) ![Links](docs/images/links.png) |
 
 The report also checks the health of your GPOs:
 
@@ -37,6 +38,7 @@ The report also checks the health of your GPOs:
 - not linked anywhere, or all links disabled
 - all settings disabled, empty GPO, a disabled side that still contains settings
 - links pointing to GPOs that no longer exist
+- Group Policy Preferences passwords (`cpassword`), which every domain user can read and decrypt (MS14-025). The password itself is never copied into the settings list or the report.
 
 ## Read-only by design
 
@@ -109,7 +111,8 @@ The repository gets a generated `README.md` with all GPOs and the latest changes
 ```
 data\
   gpos\<GUID>\gpo.json     metadata, versions, status, WMI filter, links, permissions
-  gpos\<GUID>\report.xml   all settings (Get-GPOReport, without volatile parts)
+  gpos\<GUID>\settings.json readable settings (one entry per setting, diffs nicely in Git)
+  gpos\<GUID>\report.xml   full settings report (Get-GPOReport XML, without volatile parts)
   gpos\<GUID>\backup\      native Backup-GPO backup
   links.json               every linked location with links, order, enabled, enforced, blocked inheritance
   wmi-filters.json         all WMI filters with their queries
@@ -118,6 +121,21 @@ data\
 ```
 
 Deleted GPOs keep their folder and last backup and are marked `"deleted": true`.
+
+## How settings are shown
+
+The settings come from the `Get-GPOReport` XML that is saved anyway, so this needs no extra access. Administrative Templates (with all options of a policy), Security Settings (account policies, user rights, security options, audit, event log, restricted groups, services), Advanced Audit Policy, Scripts and all Group Policy Preferences items (drives, printers, registry, local users and groups, ..., including item-level targeting) have dedicated handling. Any other area is shown as a list of its fields, so nothing is hidden.
+
+Each setting has a stable key, so the next run can tell exactly which settings were added, removed or changed. The history in the report and the Git commit messages show them with the old and new value:
+
+```
+Microsoft Edge Settings: Settings changed: user settings v9 -> v11, 2 settings (by CONTOSO\anna.meier)
+
+~ [User] Administrative Templates > Microsoft Edge/Startup, home page and new tab page > Configure the new tab page URL: Enabled; New tab page URL: https://intranet.contoso.local/start -> Enabled; New tab page URL: https://portal.contoso.local
++ [User] Administrative Templates > Microsoft Edge > Block third party cookies = Enabled
+```
+
+The search tab can be linked directly: `report/index.html#settings/home page`.
 
 ## Who changed what (optional)
 
@@ -161,13 +179,13 @@ A gMSA without admin rights can only read GPOs, so it could not change them even
 ## Development
 
 ```powershell
-pwsh ./tests/Invoke-Tests.ps1        # parsing, change detection, health checks, report, Git (no domain needed)
+pwsh ./tests/Invoke-Tests.ps1        # parsing, settings, change detection, health checks, report, Git (no domain needed)
 pwsh ./tests/New-SampleReport.ps1    # rebuilds the example report in docs/index.html
 ```
 
-The tests run on Windows PowerShell 5.1, PowerShell 7 on Windows and PowerShell 7 on Linux in GitHub Actions. The example report simulates four weeks of changes in a fictional domain and runs them through the real change detection and report code.
+The tests run on Windows PowerShell 5.1, PowerShell 7 on Windows and PowerShell 7 on Linux in GitHub Actions. The settings parser is tested against `Get-GPOReport` XML samples in `tests/fixtures` (Administrative Templates, Security Settings, Advanced Audit, Preferences, Scripts, Folder Redirection). The example report simulates four weeks of changes in a fictional domain and runs them through the real change detection and report code.
 
-The parts that need a domain (LDAP, the GroupPolicy cmdlets, the event log) are not covered by the automated tests. If something does not work in your environment, please [open an issue](https://github.com/eliasthecactus/gpo-backup/issues) with the log from `logs\`.
+The parts that need a domain (LDAP, the GroupPolicy cmdlets, the event log) are not covered by the automated tests. If something does not work in your environment, or a setting is shown in a strange way, please [open an issue](https://github.com/eliasthecactus/gpo-backup/issues) with the log from `logs\`.
 
 ## Troubleshooting
 
