@@ -34,7 +34,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:ScriptVersion = '1.1.1'
+$script:ScriptVersion = '1.1.2'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $script:LogFile = $null
 $script:WarningCount = 0
@@ -1343,6 +1343,9 @@ function Invoke-GpoBackup {
     # --- GPOs
     $liveGpos = @(Get-GPO -All @gpParams | Sort-Object { $_.DisplayName })
     Write-Log "$($liveGpos.Count) GPOs found"
+    if ($liveGpos.Count -gt 0 -and $null -eq $liveGpos[0].User.DSVersion) {
+        throw 'The GroupPolicy module returned incomplete objects (no version numbers). Run the script with Windows PowerShell 5.1 (powershell.exe), not through a compatibility or remoting session.'
+    }
     $current = @{}
     $settingsById = @{}
     $settingDiffs = @{}
@@ -1599,6 +1602,14 @@ function Invoke-GpoBackup {
 
 # Dot-sourcing (". .\GpoBackup.ps1") only loads the functions, e.g. for tests.
 if ($MyInvocation.InvocationName -ne '.') {
+    # The GroupPolicy module only works fully in Windows PowerShell 5.1. PowerShell 7 loads it through a
+    # compatibility session that returns nested objects as plain text (versions 0, empty trustees).
+    if ($PSVersionTable.PSEdition -eq 'Core' -and $IsWindows) {
+        $winPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        Write-Host 'PowerShell 7 detected, running the script in Windows PowerShell 5.1 instead.'
+        & $winPs -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -ConfigPath $ConfigPath
+        exit $LASTEXITCODE
+    }
     $mutex = New-Object System.Threading.Mutex($false, 'Global\GpoBackup')
     $owned = $false
     try {

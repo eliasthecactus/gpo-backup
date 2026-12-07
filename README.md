@@ -190,6 +190,7 @@ The parts that need a domain (LDAP, the GroupPolicy cmdlets, the event log) are 
 ## Troubleshooting
 
 - The task history shows the result: `0` = success (warnings are in the log), `1` = failed (see the log).
+- All versions 0 ("Empty GPO") and empty trustees: the script ran in PowerShell 7, where the GroupPolicy module only works through a compatibility session that loses nested data. Since v1.1.2 the script restarts itself in Windows PowerShell 5.1. After such a run, delete `data`, `report` and `state.json` and run it again.
 - `git push failed`: check the token or deploy key and that the repository was created empty. Commits stay local until the push works.
 - The first run takes a while: every GPO gets a settings report, an HTML report and a native backup (a few seconds each, so roughly 5 to 15 minutes for 100 GPOs). The log shows `(n/total)` per GPO. Later runs only process GPOs that changed and take seconds. Set `NativeBackup = $false` or `HtmlSettingsReports = $false` to make it faster.
 
