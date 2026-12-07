@@ -40,7 +40,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:ScriptVersion = '1.3.1'
+$script:ScriptVersion = '1.4.0'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $script:LogFile = $null
 $script:WarningCount = 0
@@ -1267,6 +1267,147 @@ function Publish-GitRepository {
 
 #endregion
 
+#region Scope -----------------------------------------------------------------
+
+function ConvertTo-ScopeRules {
+    # Scope = @{ OUs = @('OU=Clients,DC=contoso,DC=local', @{ Path = 'contoso.local/Servers'; IncludeSubOUs = $false }); IncludeSubOUs = $true }
+    # Each entry: a distinguished name or the path the report shows (contoso.local/Clients/Laptops).
+    param($ScopeCfg)
+    $defaultSub = [bool](Get-Setting $ScopeCfg 'IncludeSubOUs' $true)
+    $rules = New-Object System.Collections.Generic.List[object]
+    foreach ($entry in (Get-Items (Get-Setting $ScopeCfg 'OUs' @()))) {
+        $text = $entry
+        $sub = $defaultSub
+        if ($entry -is [System.Collections.IDictionary]) {
+            $text = Get-Setting $entry 'Path' ''
+            if ($entry.Contains('IncludeSubOUs')) { $sub = [bool]$entry['IncludeSubOUs'] }
+        }
+        $text = "$text".Trim()
+        if (-not $text) { continue }
+        $isDn = $text -match '^(OU|DC|CN)\s*='
+        $value = if ($isDn) { ($text -replace '(?<!\\),\s+', ',') -replace '\s*=\s*', '=' } else { $text.Trim('/') }
+        $rules.Add([ordered]@{ text = $text; value = $value; isDn = $isDn; sub = $sub })
+    }
+    return , $rules.ToArray()
+}
+
+function Test-SomInScope {
+    param($Som, $Rule)
+    if ($Rule.isDn) {
+        $dn = [string]$Som.dn
+        if ($dn -eq $Rule.value) { return $true }
+        return [bool]($Rule.sub -and $dn.EndsWith(',' + $Rule.value, [StringComparison]::OrdinalIgnoreCase))
+    }
+    $path = [string]$Som.path
+    if ($path -eq $Rule.value) { return $true }
+    return [bool]($Rule.sub -and $path.StartsWith($Rule.value + '/', [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Select-ScopedSoms {
+    # Returns @{ ids; soms; unmatched }:
+    #   ids       GUIDs of the GPOs linked at the configured OUs (and below, if IncludeSubOUs)
+    #   soms      those OUs with all their links, plus every other location that links one of these GPOs
+    #             (only with those links), so the report shows everywhere an in-scope GPO is linked
+    #   unmatched rules with no linked GPO at or below them (probably a typo)
+    param($Soms, $Rules)
+    $ids = @{}
+    $matched = @{}
+    $inScope = @{}
+    foreach ($s in (Get-Items $Soms)) {
+        foreach ($r in $Rules) {
+            if (-not (Test-SomInScope -Som $s -Rule $r)) { continue }
+            $inScope[[string]$s.dn] = $true
+            foreach ($l in (Get-Items $s.links)) {
+                if ($l.gpoId) { $ids[[string]$l.gpoId] = $true; $matched[$r.text] = $true }
+            }
+        }
+    }
+    $kept = New-Object System.Collections.Generic.List[object]
+    foreach ($s in (Get-Items $Soms)) {
+        if ($inScope.ContainsKey([string]$s.dn)) { $kept.Add($s); continue }
+        $links = @((Get-Items $s.links) | Where-Object { $_.gpoId -and $ids.ContainsKey([string]$_.gpoId) })
+        if ($links.Count -eq 0) { continue }
+        $kept.Add([ordered]@{ dn = $s.dn; path = $s.path; type = $s.type; blockInheritance = $s.blockInheritance; changed = $s.changed; links = $links })
+    }
+    return @{ ids = $ids; soms = $kept.ToArray(); unmatched = @($Rules | Where-Object { -not $matched.ContainsKey($_.text) }) }
+}
+
+function Resolve-PreviousGpos {
+    # Sorts the GPOs of the previous run:
+    #   still there       -> compared as usual ("tracked again" if it was out of scope)
+    #   exists, not in scope -> marked outOfScope once, folder kept, no longer compared or shown
+    #   gone              -> compared as it was (so the comparison reports the deletion), then marked deleted
+    # Returns @{ prev = records for Compare-GpoState; events = scope events; deleted = records to keep in the report }
+    param([hashtable]$PrevGpos, [hashtable]$CurGpos, [hashtable]$LiveIds, [string]$GposDir, [string]$RunIso)
+    $prev = @{}
+    $events = New-Object System.Collections.Generic.List[object]
+    $deleted = New-Object System.Collections.Generic.List[object]
+    foreach ($id in @($PrevGpos.Keys | Sort-Object)) {
+        $p = $PrevGpos[$id]
+        if ($CurGpos.ContainsKey($id)) {
+            if ($p.outOfScope) {
+                $events.Add((New-ActivityEntry 'GpoInScope' 'Tracked again: linked to the configured OUs' $RunIso $id $CurGpos[$id].name))
+            }
+            $prev[$id] = $p
+            continue
+        }
+        if ($LiveIds.ContainsKey($id)) {
+            if (-not $p.outOfScope) {
+                $p | Add-Member -NotePropertyName outOfScope -NotePropertyValue $true -Force
+                Write-JsonFile -Path (Join-Path (Join-Path $GposDir $id) 'gpo.json') -Object $p
+                Write-Log "GPO '$($p.name)' is no longer linked to the configured OUs: its folder is kept but no longer updated"
+                $events.Add((New-ActivityEntry 'GpoOutOfScope' 'No longer tracked: not linked to the configured OUs anymore (last backup kept)' $RunIso $id $p.name))
+            }
+            continue
+        }
+        # Unchanged copy, so the comparison still sees it as existing and reports the deletion.
+        if ($p -is [System.Collections.IDictionary]) { $copy = [ordered]@{}; foreach ($k in $p.Keys) { $copy[$k] = $p[$k] }; $prev[$id] = $copy }
+        else { $prev[$id] = ($p | Select-Object *) }
+        if (-not $p.deleted) {
+            $p.deleted = $true
+            $p.deletedDetected = $RunIso
+            $p.links = @()
+            Write-JsonFile -Path (Join-Path (Join-Path $GposDir $id) 'gpo.json') -Object $p
+            Write-Log "GPO '$($p.name)' ($id) no longer exists, marked as deleted"
+        }
+        $deleted.Add($p)
+    }
+    return @{ prev = $prev; events = $events.ToArray(); deleted = $deleted.ToArray() }
+}
+
+function Format-ScopeText {
+    param($Rules)
+    $list = Get-Items $Rules
+    if ($list.Count -eq 0) { return '' }
+    return (@($list | ForEach-Object { $_.value + $(if ($_.sub) { ' (with sub-OUs)' } else { ' (only this OU)' }) }) -join '; ')
+}
+
+function Resolve-ScopeEvents {
+    # GPOs that existed before but are new to the backup are "now tracked", not "created".
+    # When the scope itself changed, one summary replaces the flood of in/out-of-scope and link events.
+    param($Events, $ScopeEvents, [bool]$ScopeChanged, [string]$ScopeText, [string]$LastRun, [string]$RunIso)
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($e in (Get-Items $ScopeEvents)) { $list.Add($e) }
+    foreach ($e in (Get-Items $Events)) {
+        if ($e.type -eq 'GpoCreated' -and $LastRun -and "$($e.time)" -lt $LastRun) {
+            $why = if ($ScopeText) { 'linked to the configured OUs' } else { 'not in scope or not readable before' }
+            $e.type = 'GpoInScope'
+            $e.detail = "Now tracked: existing GPO (created $("$($e.time)".Substring(0, 10))), $why"
+            $e.time = $RunIso
+        }
+        $list.Add($e)
+    }
+    if (-not $ScopeChanged) { return , $list.ToArray() }
+    $in = @($list | Where-Object { $_.type -eq 'GpoInScope' }).Count
+    $out = @($list | Where-Object { $_.type -eq 'GpoOutOfScope' }).Count
+    $rest = @($list | Where-Object { $_.type -notmatch '^(GpoInScope|GpoOutOfScope|Link|Inheritance)' })
+    $to = if ($ScopeText) { "only GPOs linked to $ScopeText" } else { 'all GPOs' }
+    $summary = New-ActivityEntry 'ScopeChanged' ("Scope changed: $to. $in GPOs now tracked, $out no longer tracked. Link changes are compared again from the next run on.") $RunIso
+    return , @(@($summary) + $rest)
+}
+
+#endregion
+
 #region Backup ----------------------------------------------------------------
 
 function Update-GpoBackup {
@@ -1605,6 +1746,20 @@ function Invoke-GpoBackup {
     if ($liveGpos.Count -gt 0 -and $null -eq $liveGpos[0].User.DSVersion) {
         throw 'The GroupPolicy module returned incomplete objects (no version numbers). Run the script with Windows PowerShell 5.1 (powershell.exe), not through a compatibility or remoting session.'
     }
+    $liveIds = @{}
+    foreach ($g in $liveGpos) { $liveIds[$g.Id.ToString().ToLowerInvariant()] = $true }
+    $scopeRules = ConvertTo-ScopeRules (Get-Setting $config 'Scope' @{})
+    $scopeText = Format-ScopeText $scopeRules
+    if ($scopeRules.Count -gt 0) {
+        $scoped = Select-ScopedSoms -Soms $soms -Rules $scopeRules
+        foreach ($r in $scoped.unmatched) { Write-Log "Scope: no GPO is linked at or below '$($r.text)'. Check the OU in config.psd1." 'WARN' }
+        $liveGpos = @($liveGpos | Where-Object { $scoped.ids.ContainsKey($_.Id.ToString().ToLowerInvariant()) })
+        $soms = $scoped.soms
+        $prevSoms = (Select-ScopedSoms -Soms $prevSoms -Rules $scopeRules).soms
+        Write-Log "Scope: $($liveGpos.Count) GPOs linked to $scopeText"
+    }
+    $lastRunIso = if ($state -and $state.lastRun) { ConvertTo-IsoDate $state.lastRun } else { '' }
+    $scopeChanged = (-not $isFirstRun) -and ("$(if ($state) { $state.scope })" -ne $scopeText)
     $current = @{}
     $settingsById = @{}
     $settingDiffs = @{}
@@ -1750,32 +1905,36 @@ function Invoke-GpoBackup {
     }
     Write-Log ("{0} GPOs checked in {1:N0} s, {2} new or changed, {3} native backups written" -f $liveGpos.Count, $loopTimer.Elapsed.TotalSeconds, $changedCount, $backedUp)
 
-    # --- Deleted GPOs keep their folder and last backup
+    # --- Deleted GPOs keep their folder and last backup. GPOs outside the scope keep it too, but are not updated.
     $allGpos = New-Object System.Collections.Generic.List[object]
     foreach ($r in $current.Values) { $allGpos.Add($r) }
-    foreach ($id in @($prevGpos.Keys)) {
-        if ($current.ContainsKey($id)) { continue }
-        $p = $prevGpos[$id]
-        if (-not $p.deleted) {
-            $p.deleted = $true
-            $p.deletedDetected = $runIso
-            $p.links = @()
-            Write-JsonFile -Path (Join-Path (Join-Path $gposDir $id) 'gpo.json') -Object $p
-            Write-Log "GPO '$($p.name)' ($id) no longer exists, marked as deleted"
-        }
-        $settingsById[$id] = Get-StoredSettings -GpoDir (Join-Path $gposDir $id)
+    $resolved = Resolve-PreviousGpos -PrevGpos $prevGpos -CurGpos $current -LiveIds $liveIds -GposDir $gposDir -RunIso $runIso
+    $prevInScope = $resolved.prev
+    $scopeEvents = $resolved.events
+    foreach ($p in $resolved.deleted) {
+        $settingsById[$p.id] = Get-StoredSettings -GpoDir (Join-Path $gposDir $p.id)
         $allGpos.Add($p)
+    }
+
+    if ($scopeRules.Count -gt 0) {
+        $usedWmi = @{}
+        foreach ($r in $current.Values) { if ($r.wmiFilter) { $usedWmi[[string]$r.wmiFilter] = $true } }
+        $wmiFilters = @($wmiFilters | Where-Object { $usedWmi.ContainsKey([string]$_.name) })
+        $prevWmi = @((Get-Items $prevWmi) | Where-Object { $usedWmi.ContainsKey([string]$_.name) })
     }
 
     # --- Changes
     if ($isFirstRun) {
-        $newEvents = @(New-ActivityEntry 'Baseline' ("Initial snapshot: {0} GPOs, {1} linked locations, {2} WMI filters" -f
-                $current.Count, $soms.Count, $wmiFilters.Count) $runIso)
+        $baseline = "Initial snapshot: {0} GPOs, {1} linked locations, {2} WMI filters" -f $current.Count, $soms.Count, $wmiFilters.Count
+        if ($scopeText) { $baseline += " (only GPOs linked to $scopeText)" }
+        $newEvents = @(New-ActivityEntry 'Baseline' $baseline $runIso)
     }
     else {
-        $newEvents = Compare-GpoState -PrevGpos $prevGpos -CurGpos $current -PrevSoms $prevSoms -CurSoms $soms `
+        $newEvents = Compare-GpoState -PrevGpos $prevInScope -CurGpos $current -PrevSoms $prevSoms -CurSoms $soms `
             -PrevWmi $prevWmi -CurWmi $wmiFilters -RunIso $runIso
         $newEvents = Add-SettingChanges -Events $newEvents -Diffs $settingDiffs -Gpos $current -RunIso $runIso
+        $newEvents = Resolve-ScopeEvents -Events $newEvents -ScopeEvents $scopeEvents -ScopeChanged $scopeChanged `
+            -ScopeText $scopeText -LastRun $lastRunIso -RunIso $runIso
     }
 
     if ($auditEnabled -and -not $isFirstRun -and $newEvents.Count -gt 0) {
@@ -1844,6 +2003,7 @@ function Invoke-GpoBackup {
         gpos                = @($allGpos | Sort-Object { $_.name })
         soms                = $soms
         wmiFilters          = $wmiFilters
+        scope               = $scopeText
         health              = $health
         settings            = $settingsById
         backupVersions      = $backupVersions
@@ -1868,7 +2028,7 @@ function Invoke-GpoBackup {
     }
 
     # --- State and cleanup
-    Write-JsonFile -Path $stateFile -Object ([ordered]@{ lastRun = $runIso; version = $script:ScriptVersion; warnings = $script:WarningCount })
+    Write-JsonFile -Path $stateFile -Object ([ordered]@{ lastRun = $runIso; version = $script:ScriptVersion; warnings = $script:WarningCount; scope = $scopeText })
     if ($logRetention -gt 0) {
         Get-ChildItem -LiteralPath $logPath -Filter 'gpobackup-*.log' |
             Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-$logRetention) } |

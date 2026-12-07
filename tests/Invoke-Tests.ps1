@@ -105,6 +105,59 @@ $same = Compare-GpoState -PrevGpos $prevGpos -CurGpos $cur -PrevSoms (ConvertTo-
 $same = @($same | Where-Object { $_.type -ne 'GpoRenamed' -and $_.type -ne 'StatusChanged' -and $_.type -ne 'SettingsChanged' -and $_.type -ne 'PermissionsChanged' -and $_.type -ne 'GpoCreated' })
 Assert-Equal $same.Count 0 'unchanged links / WMI / known deletion give no events'
 
+Write-Host 'Scope (only GPOs linked to some OUs)'
+$scopeSoms = @(
+    [ordered]@{ dn = 'DC=contoso,DC=local'; path = 'contoso.local'; type = 'Domain'; blockInheritance = $false; changed = $null; links = @((New-TestLink $a 1), (New-TestLink $e 2)) },
+    [ordered]@{ dn = 'OU=Clients,DC=contoso,DC=local'; path = 'contoso.local/Clients'; type = 'OU'; blockInheritance = $false; changed = $null; links = @((New-TestLink $b 1)) },
+    [ordered]@{ dn = 'OU=Laptops,OU=Clients,DC=contoso,DC=local'; path = 'contoso.local/Clients/Laptops'; type = 'OU'; blockInheritance = $false; changed = $null; links = @((New-TestLink $c 1)) },
+    [ordered]@{ dn = 'OU=Clients2,DC=contoso,DC=local'; path = 'contoso.local/Clients2'; type = 'OU'; blockInheritance = $false; changed = $null; links = @((New-TestLink $d 1)) },
+    [ordered]@{ dn = 'OU=Servers,DC=contoso,DC=local'; path = 'contoso.local/Servers'; type = 'OU'; blockInheritance = $false; changed = $null; links = @((New-TestLink $b 1), (New-TestLink $e 2)) })
+Assert-Equal (ConvertTo-ScopeRules @{}).Count 0 'scope: none configured = no filter'
+$rules = ConvertTo-ScopeRules @{ OUs = @('OU=Clients, DC=contoso, DC=local'); IncludeSubOUs = $true }
+Assert-Equal $rules[0].value 'OU=Clients,DC=contoso,DC=local' 'scope: DN with spaces normalised'
+$sel = Select-ScopedSoms -Soms $scopeSoms -Rules $rules
+Assert-Equal (@($sel.ids.Keys | Sort-Object) -join ',') "$b,$c" 'scope: OU and sub-OU, not the sibling OU=Clients2'
+Assert-Equal (@($sel.soms | ForEach-Object { $_.path }) -join ',') 'contoso.local/Clients,contoso.local/Clients/Laptops,contoso.local/Servers' 'scope: locations of in-scope GPOs kept'
+Assert-Equal (@(@($sel.soms)[2].links | ForEach-Object { $_.gpoId }) -join ',') $b 'scope: other locations only with in-scope GPO links'
+$sel = Select-ScopedSoms -Soms $scopeSoms -Rules (ConvertTo-ScopeRules @{ OUs = @('OU=Clients,DC=contoso,DC=local'); IncludeSubOUs = $false })
+Assert-Equal (@($sel.ids.Keys) -join ',') $b 'scope: without sub-OUs'
+$rules = ConvertTo-ScopeRules @{ OUs = @(@{ Path = 'contoso.local/Clients/'; IncludeSubOUs = $false }, 'contoso.local/Servers', 'OU=Gone,DC=contoso,DC=local'); IncludeSubOUs = $true }
+$sel = Select-ScopedSoms -Soms $scopeSoms -Rules $rules
+Assert-Equal (@($sel.ids.Keys | Sort-Object) -join ',') "$b,$e" 'scope: report paths and per-OU sub-OU setting'
+Assert-Equal (@($sel.unmatched | ForEach-Object { $_.text }) -join ',') 'OU=Gone,DC=contoso,DC=local' 'scope: OU without links is reported'
+Assert-Equal (Format-ScopeText $rules) 'contoso.local/Clients (only this OU); contoso.local/Servers (with sub-OUs); OU=Gone,DC=contoso,DC=local (with sub-OUs)' 'scope: text'
+
+$scopeTmp = Join-Path ([IO.Path]::GetTempPath()) ('gpobackup-scope-' + [guid]::NewGuid().ToString('N'))
+try {
+    $prevDisk = @{}
+    foreach ($g in (New-TestGpo $a 'Kept' 1 1 @($apply)), (New-TestGpo $b 'Leaves scope' 1 1 @($apply)), (New-TestGpo $c 'Deleted' 1 1 @($apply))) {
+        $prevDisk[$g.id] = ConvertTo-Disk $g
+    }
+    $curScope = @{ $a = (New-TestGpo $a 'Kept' 1 1 @($apply)) }
+    $live = @{ $a = $true; $b = $true }
+    $res = Resolve-PreviousGpos -PrevGpos $prevDisk -CurGpos $curScope -LiveIds $live -GposDir $scopeTmp -RunIso '2026-12-08T06:00:00Z'
+    Assert-Equal (@($res.events | ForEach-Object { "$($_.type):$($_.gpoName)" }) -join ',') 'GpoOutOfScope:Leaves scope' 'scope: GPO that left the scope is not deleted'
+    Assert-Equal (@($res.deleted | ForEach-Object { $_.name }) -join ',') 'Deleted' 'scope: really deleted GPO is still detected'
+    Assert-True (-not $res.prev.ContainsKey($b)) 'scope: out-of-scope GPO is not compared'
+    $cmp = Compare-GpoState -PrevGpos $res.prev -CurGpos $curScope -PrevSoms @() -CurSoms @() -PrevWmi @() -CurWmi @() -RunIso '2026-12-08T06:00:00Z'
+    Assert-Equal (@($cmp | Where-Object { $_.type -eq 'GpoDeleted' } | ForEach-Object { $_.gpoName }) -join ',') 'Deleted' 'deleted GPO is reported in the history'
+    Assert-True ((Read-JsonFile (Join-Path $scopeTmp "$b/gpo.json")).outOfScope) 'scope: out-of-scope flag saved'
+    $again = Resolve-PreviousGpos -PrevGpos @{ $b = (Read-JsonFile (Join-Path $scopeTmp "$b/gpo.json")) } -CurGpos @{} -LiveIds $live -GposDir $scopeTmp -RunIso '2026-12-09T06:00:00Z'
+    Assert-Equal $again.events.Count 0 'scope: out of scope reported only once'
+    $back = Resolve-PreviousGpos -PrevGpos @{ $b = (Read-JsonFile (Join-Path $scopeTmp "$b/gpo.json")) } -CurGpos @{ $b = (New-TestGpo $b 'Leaves scope' 1 1 @($apply)) } -LiveIds $live -GposDir $scopeTmp -RunIso '2026-12-10T06:00:00Z'
+    Assert-Equal (@($back.events | ForEach-Object { $_.type }) -join ',') 'GpoInScope' 'scope: tracked again when linked again'
+}
+finally { Remove-Item -LiteralPath $scopeTmp -Recurse -Force -ErrorAction SilentlyContinue }
+
+$old = New-ActivityEntry 'GpoCreated' 'GPO created' '2025-01-01T08:00:00Z' $d 'Older GPO'
+$new = New-ActivityEntry 'GpoCreated' 'GPO created' '2026-12-08T05:00:00Z' $e 'New GPO'
+$link = New-ActivityEntry 'LinkAdded' 'Linked' '2026-12-08T06:00:00Z' $d 'Older GPO'
+$r1 = Resolve-ScopeEvents -Events @($old, $new, $link) -ScopeEvents @() -ScopeChanged $false -ScopeText 'OU=Clients,DC=contoso,DC=local (with sub-OUs)' -LastRun '2026-12-08T02:00:00Z' -RunIso '2026-12-08T06:00:00Z'
+Assert-Equal (@($r1 | ForEach-Object { $_.type }) -join ',') 'GpoInScope,GpoCreated,LinkAdded' 'scope: existing GPO newly linked is "now tracked", not "created"'
+$r2 = Resolve-ScopeEvents -Events @($link) -ScopeEvents @((New-ActivityEntry 'GpoOutOfScope' 'x' '2026-12-08T06:00:00Z' $b 'B')) -ScopeChanged $true -ScopeText '' -LastRun '2026-12-08T02:00:00Z' -RunIso '2026-12-08T06:00:00Z'
+Assert-Equal (@($r2 | ForEach-Object { $_.type }) -join ',') 'ScopeChanged' 'scope change: one summary instead of many events'
+Assert-True ($r2[0].detail -like 'Scope changed: all GPOs. 0 GPOs now tracked, 1 no longer tracked*') "scope change: summary text ($($r2[0].detail))"
+
 Write-Host 'Health checks'
 $health = Get-HealthFindings -CurGpos $cur -Soms $curSoms
 $messages = @($health | ForEach-Object { "$($_.gpoName)|$($_.message)" })

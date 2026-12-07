@@ -120,9 +120,10 @@
     LinkEnabled: 'Link enabled', LinkDisabled: 'Link disabled', LinkEnforced: 'Link enforced',
     LinkUnenforced: 'Link not enforced', LinkOrderChanged: 'Link order changed',
     InheritanceBlocked: 'Inheritance blocked', InheritanceUnblocked: 'Inheritance unblocked',
-    WmiFilterCreated: 'WMI filter created', WmiFilterModified: 'WMI filter modified', WmiFilterDeleted: 'WMI filter deleted'
+    WmiFilterCreated: 'WMI filter created', WmiFilterModified: 'WMI filter modified', WmiFilterDeleted: 'WMI filter deleted',
+    GpoInScope: 'Now tracked', GpoOutOfScope: 'No longer tracked', ScopeChanged: 'Scope changed'
   };
-  var TYPE_CLASS = { GpoDeleted: 'bad', LinkRemoved: 'bad', LinkDisabled: 'warn', InheritanceBlocked: 'warn', WmiFilterDeleted: 'bad', GpoCreated: 'ok', LinkAdded: 'ok', LinkEnabled: 'ok', GpoRestored: 'ok' };
+  var TYPE_CLASS = { GpoDeleted: 'bad', LinkRemoved: 'bad', LinkDisabled: 'warn', InheritanceBlocked: 'warn', WmiFilterDeleted: 'bad', GpoCreated: 'ok', LinkAdded: 'ok', LinkEnabled: 'ok', GpoRestored: 'ok', GpoInScope: 'ok', GpoOutOfScope: 'warn', ScopeChanged: 'warn' };
   var TABS = [['overview', 'Overview'], ['gpos', 'GPOs'], ['settings', 'Settings'], ['links', 'Links'], ['wmi', 'WMI filters'], ['activity', 'Activity']];
 
   var ui = { q: '', show: '', deleted: false, lq: '', aq: '', atype: '', sq: '', xq: '', xside: '' };
@@ -488,6 +489,7 @@
       (D.git.pushed === false ? ' ' + chip('push failed', 'bad') : (D.git.pushed ? ' pushed' : ''));
   }
   document.getElementById('meta').innerHTML = esc(D.domain) + ' · read from ' + esc(D.dc) + ' · ' + fmt(D.generated) + git +
+    (D.scope ? ' · ' + chip('only GPOs linked to ' + D.scope, 'warn') : '') +
     (D.warnings ? ' · ' + chip(D.warnings + ' warning(s) in the log', 'warn') : '');
   route();
 })();

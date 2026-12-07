@@ -14,6 +14,17 @@
     Domain                = ''
     Server                = ''
 
+    # Only back up and report the GPOs linked to these OUs. Empty = all GPOs of the domain.
+    # Each entry is a distinguished name or the path the report shows (contoso.local/Clients/Laptops).
+    # IncludeSubOUs also takes GPOs linked to OUs below them. Per OU: @{ Path = '...'; IncludeSubOUs = $false }
+    # GPOs that only apply through inheritance (e.g. linked at the domain root) are not included,
+    # unless you add the domain itself ('DC=contoso,DC=local' with IncludeSubOUs = $false).
+    Scope                 = @{
+        OUs           = @()
+        # OUs         = @('OU=Clients,DC=contoso,DC=local', @{ Path = 'OU=Servers,DC=contoso,DC=local'; IncludeSubOUs = $false })
+        IncludeSubOUs = $true
+    }
+
     # Native Backup-GPO backup per GPO (restorable with Restore-GPO). Only rewritten when a GPO changes.
     NativeBackup          = $true
 

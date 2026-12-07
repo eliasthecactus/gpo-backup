@@ -84,6 +84,8 @@ Everything lives in [`config.psd1`](config.example.psd1):
 | `BasePath` | script folder | Where `data`, `report` and `logs` are created |
 | `DataPath`, `ReportPath`, `LogPath` | below `BasePath` | Optional overrides, e.g. the report on a file share |
 | `Domain`, `Server` | current domain, any DC | Which domain and DC to read from |
+| `Scope.OUs` | empty (all GPOs) | Only GPOs linked to these OUs, see [Only some OUs](#only-some-ous) |
+| `Scope.IncludeSubOUs` | `$true` | Also GPOs linked to OUs below them (can be set per OU) |
 | `NativeBackup` | `$true` | `Backup-GPO` per GPO, rewritten only when the GPO changes |
 | `HtmlSettingsReports` | `$true` | Microsoft's per-GPO HTML settings report, linked from the report |
 | `LogRetentionDays` | `30` | Delete older log files |
@@ -103,6 +105,27 @@ Everything lives in [`config.psd1`](config.example.psd1):
 | `Mail.OnFailure` | `$true` | Also mail when a run fails |
 | `Schedule.IntervalHours` | `4` | 1 to 23 = every n hours, 24 / 48 / ... = every n days |
 | `Schedule.StartTime` | `06:00` | First run of the day |
+
+## Only some OUs
+
+By default the script backs up every GPO of the domain. To only track the GPOs that are linked to certain OUs:
+
+```powershell
+Scope = @{
+    OUs = @(
+        'OU=Clients,DC=contoso,DC=local'                                       # with sub-OUs (IncludeSubOUs below)
+        'contoso.local/Kiosk'                                                  # the path the report shows works too
+        @{ Path = 'OU=Servers,DC=contoso,DC=local'; IncludeSubOUs = $false }   # only this OU, not the ones below
+    )
+    IncludeSubOUs = $true
+}
+```
+
+- A GPO is in scope when it is **linked** (enabled or disabled) to one of these OUs, or below them with `IncludeSubOUs`. GPOs that only reach the OU through inheritance, for example from the domain root, are not included. Add `@{ Path = 'DC=contoso,DC=local'; IncludeSubOUs = $false }` for the GPOs linked at the domain root.
+- The *Links* tab shows these OUs and every other place an in-scope GPO is linked. *WMI filters* shows only the filters these GPOs use. The report header shows the scope.
+- A GPO that is unlinked from the OUs is listed as *No longer tracked*: its folder and last backup stay, but it is no longer updated. When it is linked again it is *Now tracked* again.
+- When you change the scope, the next run writes one *Scope changed* entry instead of an entry for every GPO and link that came in or went out.
+- An OU in the list with no GPO linked at or below it causes a warning in the log (usually a typo).
 
 ## Git backup
 
