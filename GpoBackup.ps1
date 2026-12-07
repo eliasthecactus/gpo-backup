@@ -34,7 +34,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:ScriptVersion = '1.1.0'
+$script:ScriptVersion = '1.1.1'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $script:LogFile = $null
 $script:WarningCount = 0
@@ -1347,7 +1347,15 @@ function Invoke-GpoBackup {
     $settingsById = @{}
     $settingDiffs = @{}
     $backedUp = 0
+    $changedCount = 0
+    $gpoIndex = 0
+    $loopTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    $lastProgress = 0
+    if ($isFirstRun -and $liveGpos.Count -gt 0) {
+        Write-Log 'First run: reading reports and backups of every GPO, this takes a few seconds per GPO'
+    }
     foreach ($g in $liveGpos) {
+        $gpoIndex++
         $id = $g.Id.ToString().ToLowerInvariant()
         $gpoDir = Join-Path $gposDir $id
 
@@ -1400,6 +1408,16 @@ function Invoke-GpoBackup {
         ($prev.modified -ne $rec.modified) -or
         ([int]$prev.userVersionAd -ne $rec.userVersionAd) -or ([int]$prev.computerVersionAd -ne $rec.computerVersionAd) -or
         ([int]$prev.userVersionSysvol -ne $rec.userVersionSysvol) -or ([int]$prev.computerVersionSysvol -ne $rec.computerVersionSysvol)
+
+        if ($changed) {
+            $changedCount++
+            Write-Log ("({0}/{1}) {2}: reading report and backup" -f $gpoIndex, $liveGpos.Count, $g.DisplayName)
+            $lastProgress = $loopTimer.Elapsed.TotalSeconds
+        }
+        elseif ($loopTimer.Elapsed.TotalSeconds - $lastProgress -ge 30) {
+            Write-Log ("({0}/{1}) checking GPOs" -f $gpoIndex, $liveGpos.Count)
+            $lastProgress = $loopTimer.Elapsed.TotalSeconds
+        }
 
         Write-JsonFile -Path (Join-Path $gpoDir 'gpo.json') -Object $rec
 
@@ -1467,7 +1485,7 @@ function Invoke-GpoBackup {
             }
         }
     }
-    Write-Log "$backedUp native backups written"
+    Write-Log ("{0} GPOs checked in {1:N0} s, {2} new or changed, {3} native backups written" -f $liveGpos.Count, $loopTimer.Elapsed.TotalSeconds, $changedCount, $backedUp)
 
     # --- Deleted GPOs keep their folder and last backup
     $allGpos = New-Object System.Collections.Generic.List[object]
