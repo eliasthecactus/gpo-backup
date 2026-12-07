@@ -1,0 +1,9 @@
+# Local configuration and output when running from a clone
+config.psd1
+secrets/
+data/
+report/
+logs/
+state.json
+commit-message.txt
+.DS_Store

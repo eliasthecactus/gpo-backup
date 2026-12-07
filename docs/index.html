@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GpoBackup: example report</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --text: #1c2228; --muted: #5d6873; --line: #e1e5e9;
+    --accent: #2563eb; --ok: #15803d; --warn: #b45309; --bad: #b91c1c; --chip: #eef1f4; --hover: #f2f5f8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101317; --panel: #181c21; --text: #e5e8eb; --muted: #97a2ad; --line: #2a3038;
+      --accent: #6aa5ff; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171; --chip: #232931; --hover: #1f242b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  header { background: var(--panel); border-bottom: 1px solid var(--line); padding: 14px 24px 0; }
+  header .top { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .meta { color: var(--muted); font-size: 13px; }
+  nav { display: flex; gap: 2px; margin-top: 10px; flex-wrap: wrap; }
+  nav a { padding: 9px 14px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; }
+  nav a:hover { color: var(--text); }
+  nav a.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  main { padding: 20px 24px 40px; max-width: 1500px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .tile .v { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .l { color: var(--muted); font-size: 12px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; overflow-x: auto; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+  .grid2 > .panel { margin-bottom: 0; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  h3 { font-size: 14px; margin: 0 0 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  tr[data-href] { cursor: pointer; }
+  tr[data-href]:hover td { background: var(--hover); }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .chip { display: inline-block; padding: 1px 8px; border-radius: 10px; background: var(--chip); font-size: 12px; white-space: nowrap; }
+  .chip.ok { color: var(--ok); } .chip.warn { color: var(--warn); } .chip.bad { color: var(--bad); } .chip.info { color: var(--accent); }
+  .muted { color: var(--muted); }
+  .mono, code { font-family: Consolas, "SF Mono", monospace; font-size: 12px; }
+  .nowrap { white-space: nowrap; }
+  .toolbar { display: flex; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
+  input[type=search], select { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; }
+  input[type=search] { min-width: 280px; }
+  label.check { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+  dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 5px 18px; margin: 0; }
+  dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; word-break: break-word; }
+  pre { white-space: pre-wrap; word-break: break-all; background: var(--chip); padding: 8px 10px; border-radius: 6px; margin: 4px 0; }
+  .som { margin-bottom: 14px; }
+  .som table { table-layout: fixed; }
+  .som th:nth-child(1) { width: 90px; } .som th:nth-child(2) { width: 38%; }
+  .empty { color: var(--muted); padding: 8px 0; }
+  .mismatch { color: var(--bad); font-weight: 600; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div style="background:#2563eb;color:#fff;padding:8px 24px;font:13px/1.4 Segoe UI,system-ui,sans-serif">Example report with fictional data (contoso.local), built by <code>tests/New-SampleReport.ps1</code>. <a style="color:#fff;text-decoration:underline" href="https://github.com/eliasthecactus/gpo-backup">GpoBackup on GitHub</a></div>
+<header>
+  <div class="top"><h1>GPO Backup</h1><span class="meta" id="meta"></span></div>
+  <nav id="nav"></nav>
+</header>
+<main id="app"></main>
+
+<script id="gpo-data" type="application/json">{"generated":"2026-12-07T06:00:00Z","domain":"contoso.local","dc":"dc01.contoso.local","host":"DC01","version":"1.0.0","dataPath":"C:\\GpoBackup\\data","nativeBackup":true,"htmlSettingsReports":false,"auditEnabled":true,"warnings":0,"git":{"enabled":true,"commit":"a41c9e2","committed":true,"pushed":true},"gpos":[{"id":"d7e8f9a0-2b3c-4d5e-8f6a-7b8c9d0e1f55","name":"BitLocker - Laptops","domain":"contoso.local","status":"UserSettingsDisabled","description":"XTS-AES 256, TPM + PIN","owner":"CONTOSO\\Domain Admins","created":"2026-11-14T13:12:00Z","modified":"2026-11-14T13:31:00Z","userVersionAd":0,"userVersionSysvol":0,"computerVersionAd":9,"computerVersionSysvol":9,"wmiFilter":"Laptops (battery)","permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local/Clients/Laptops","somDn":"OU=Laptops,OU=Clients,DC=contoso,DC=local","somType":"OU","order":1,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"6ac1786c-016f-11d2-945f-00c04fb984f9","name":"Default Domain Controllers Policy","domain":"contoso.local","status":"UserSettingsDisabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2019-03-11T09:12:00Z","modified":"2026-06-02T10:05:00Z","userVersionAd":0,"userVersionSysvol":0,"computerVersionAd":23,"computerVersionSysvol":23,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local/Domain Controllers","somDn":"OU=Domain Controllers,DC=contoso,DC=local","somType":"OU","order":1,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"31b2f340-016d-11d2-945f-00c04fb984f9","name":"Default Domain Policy","domain":"contoso.local","status":"UserSettingsDisabled","description":"Password and account lockout policy","owner":"CONTOSO\\Domain Admins","created":"2019-03-11T09:12:00Z","modified":"2026-08-14T13:22:00Z","userVersionAd":0,"userVersionSysvol":0,"computerVersionAd":41,"computerVersionSysvol":41,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local","somDn":"DC=contoso,DC=local","somType":"Domain","order":1,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"b3e1c9d4-5a6f-4b2e-8c1d-3e4f5a6b7c33","name":"Drive Mappings","domain":"contoso.local","status":"ComputerSettingsDisabled","description":"GPP drive maps per department","owner":"CONTOSO\\Domain Admins","created":"2020-01-13T11:00:00Z","modified":"2026-10-21T07:55:00Z","userVersionAd":28,"userVersionSysvol":28,"computerVersionAd":0,"computerVersionSysvol":0,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local/Users/Finance","somDn":"OU=Finance,OU=Users,DC=contoso,DC=local","somType":"OU","order":2,"enabled":false,"enforced":false},{"som":"contoso.local/Users","somDn":"OU=Users,DC=contoso,DC=local","somType":"OU","order":1,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"1b2c3d4e-6f7a-4b8c-8d9e-1f2a3b4c5d99","name":"Finance - Restricted Apps","domain":"contoso.local","status":"ComputerSettingsDisabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2024-06-03T10:30:00Z","modified":"2026-12-03T09:27:00Z","userVersionAd":6,"userVersionSysvol":6,"computerVersionAd":0,"computerVersionSysvol":0,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\GG-Finance-Users","sid":"","type":"Group","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\GG-Finance-Externals","sid":"","type":"Group","permission":"GpoApply","denied":true,"inherited":false}],"links":[{"som":"contoso.local/Users/Finance","somDn":"OU=Finance,OU=Users,DC=contoso,DC=local","somType":"OU","order":1,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"0a1b2c3d-5e6f-4a7b-9c8d-0e1f2a3b4c88","name":"Kiosk Lockdown (Loopback)","domain":"contoso.local","status":"AllSettingsEnabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2022-11-07T16:10:00Z","modified":"2026-05-19T11:25:00Z","userVersionAd":15,"userVersionSysvol":15,"computerVersionAd":5,"computerVersionSysvol":5,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local/Clients/Kiosk","somDn":"OU=Kiosk,OU=Clients,DC=contoso,DC=local","somType":"OU","order":1,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"2c3d4e5f-7a8b-4c9d-9e0f-2a3b4c5d6eaa","name":"Legacy Proxy Settings","domain":"contoso.local","status":"AllSettingsDisabled","description":"Replaced by PAC file, kept for rollback","owner":"CONTOSO\\Domain Admins","created":"2018-10-01T08:00:00Z","modified":"2026-11-20T08:05:00Z","userVersionAd":4,"userVersionSysvol":4,"computerVersionAd":0,"computerVersionSysvol":0,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[],"deleted":false,"deletedDetected":null},{"id":"e9f0a1b2-3c4d-4e5f-9a6b-8c9d0e1f2a66","name":"Microsoft Edge Settings","domain":"contoso.local","status":"AllSettingsEnabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2022-04-25T10:20:00Z","modified":"2026-11-12T09:41:00Z","userVersionAd":11,"userVersionSysvol":11,"computerVersionAd":6,"computerVersionSysvol":6,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local/Clients","somDn":"OU=Clients,DC=contoso,DC=local","somType":"OU","order":2,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"6a7b8c9d-1e2f-4a3b-9c4d-6e7f8a9b0cee","name":"Old Java Settings","domain":"contoso.local","status":"AllSettingsEnabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2017-06-12T10:00:00Z","modified":"2023-11-30T08:20:00Z","userVersionAd":5,"userVersionSysvol":5,"computerVersionAd":2,"computerVersionSysvol":2,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[],"deleted":true,"deletedDetected":"2026-11-27T10:00:00Z"},{"id":"c5d6e7f8-1a2b-4c3d-9e4f-5a6b7c8d9e44","name":"Printers - Zurich","domain":"contoso.local","status":"ComputerSettingsDisabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2021-09-06T13:45:00Z","modified":"2026-12-06T11:20:00Z","userVersionAd":14,"userVersionSysvol":14,"computerVersionAd":0,"computerVersionSysvol":0,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local/Users","somDn":"OU=Users,DC=contoso,DC=local","somType":"OU","order":2,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"8a2f5b6c-3d4e-4f10-9b7a-2c1d0e8f7a22","name":"Security Baseline - Server 2022","domain":"contoso.local","status":"UserSettingsDisabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2023-05-04T08:15:00Z","modified":"2026-09-30T16:02:00Z","userVersionAd":0,"userVersionSysvol":0,"computerVersionAd":11,"computerVersionSysvol":11,"wmiFilter":"Server 2022","permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local/Servers","somDn":"OU=Servers,DC=contoso,DC=local","somType":"OU","order":1,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"4c7e0d2a-9b1f-4e57-a3c2-1d8f6b0e9a11","name":"Security Baseline - Windows 11","domain":"contoso.local","status":"UserSettingsDisabled","description":"Microsoft security baseline 24H2, adjusted","owner":"CONTOSO\\Domain Admins","created":"2024-02-19T14:30:00Z","modified":"2026-11-24T11:48:00Z","userVersionAd":0,"userVersionSysvol":0,"computerVersionAd":20,"computerVersionSysvol":20,"wmiFilter":"Windows 11 clients","permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local/Clients","somDn":"OU=Clients,DC=contoso,DC=local","somType":"OU","order":1,"enabled":true,"enforced":true}],"deleted":false,"deletedDetected":null},{"id":"5f6a7b8c-0d1e-4f2a-8b3c-5d6e7f8a9bdd","name":"Site Bern - Printers","domain":"contoso.local","status":"ComputerSettingsDisabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2025-03-10T09:30:00Z","modified":"2026-04-22T13:40:00Z","userVersionAd":3,"userVersionSysvol":3,"computerVersionAd":0,"computerVersionSysvol":0,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"Site: Bern","somDn":"CN=Bern,CN=Sites,CN=Configuration,DC=contoso,DC=local","somType":"Site","order":1,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"3d4e5f6a-8b9c-4d0e-8f1a-3b4c5d6e7fbb","name":"Test - Firewall Rules","domain":"contoso.local","status":"AllSettingsEnabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2026-12-05T09:10:00Z","modified":"2026-12-05T09:10:00Z","userVersionAd":0,"userVersionSysvol":0,"computerVersionAd":0,"computerVersionSysvol":0,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[],"deleted":false,"deletedDetected":null},{"id":"4e5f6a7b-9c0d-4e1f-9a2b-4c5d6e7f8acc","name":"Web Server Hardening","domain":"contoso.local","status":"UserSettingsDisabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2023-08-21T13:00:00Z","modified":"2026-12-07T05:51:00Z","userVersionAd":0,"userVersionSysvol":0,"computerVersionAd":8,"computerVersionSysvol":7,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local/Servers/Web","somDn":"OU=Web,OU=Servers,DC=contoso,DC=local","somType":"OU","order":1,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null},{"id":"f1a2b3c4-4d5e-4f6a-8b7c-9d0e1f2a3b77","name":"Windows Update for Business","domain":"contoso.local","status":"UserSettingsDisabled","description":"","owner":"CONTOSO\\Domain Admins","created":"2023-01-16T09:00:00Z","modified":"2026-09-12T08:47:00Z","userVersionAd":0,"userVersionSysvol":0,"computerVersionAd":8,"computerVersionSysvol":8,"wmiFilter":null,"permissions":[{"trustee":"CONTOSO\\Domain Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"CONTOSO\\Enterprise Admins","sid":"","type":"Group","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\Authenticated Users","sid":"","type":"WellKnownGroup","permission":"GpoApply","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\ENTERPRISE DOMAIN CONTROLLERS","sid":"","type":"WellKnownGroup","permission":"GpoRead","denied":false,"inherited":false},{"trustee":"NT AUTHORITY\\SYSTEM","sid":"","type":"WellKnownGroup","permission":"GpoEditDeleteModifySecurity","denied":false,"inherited":false}],"links":[{"som":"contoso.local/Clients","somDn":"OU=Clients,DC=contoso,DC=local","somType":"OU","order":3,"enabled":true,"enforced":false},{"som":"contoso.local/Servers","somDn":"OU=Servers,DC=contoso,DC=local","somType":"OU","order":2,"enabled":true,"enforced":false}],"deleted":false,"deletedDetected":null}],"soms":[{"dn":"DC=contoso,DC=local","path":"contoso.local","type":"Domain","blockInheritance":false,"changed":"2026-11-02T08:00:00Z","links":[{"gpoId":"31b2f340-016d-11d2-945f-00c04fb984f9","order":1,"enabled":true,"enforced":false}]},{"dn":"OU=Domain Controllers,DC=contoso,DC=local","path":"contoso.local/Domain Controllers","type":"OU","blockInheritance":false,"changed":"2026-11-02T08:00:00Z","links":[{"gpoId":"6ac1786c-016f-11d2-945f-00c04fb984f9","order":1,"enabled":true,"enforced":false}]},{"dn":"OU=Clients,DC=contoso,DC=local","path":"contoso.local/Clients","type":"OU","blockInheritance":false,"changed":"2026-12-01T09:14:00Z","links":[{"gpoId":"4c7e0d2a-9b1f-4e57-a3c2-1d8f6b0e9a11","order":1,"enabled":true,"enforced":true},{"gpoId":"e9f0a1b2-3c4d-4e5f-9a6b-8c9d0e1f2a66","order":2,"enabled":true,"enforced":false},{"gpoId":"f1a2b3c4-4d5e-4f6a-8b7c-9d0e1f2a3b77","order":3,"enabled":true,"enforced":false}]},{"dn":"OU=Laptops,OU=Clients,DC=contoso,DC=local","path":"contoso.local/Clients/Laptops","type":"OU","blockInheritance":false,"changed":"2026-11-14T13:35:00Z","links":[{"gpoId":"d7e8f9a0-2b3c-4d5e-8f6a-7b8c9d0e1f55","order":1,"enabled":true,"enforced":false}]},{"dn":"OU=Kiosk,OU=Clients,DC=contoso,DC=local","path":"contoso.local/Clients/Kiosk","type":"OU","blockInheritance":true,"changed":"2026-12-02T13:02:00Z","links":[{"gpoId":"0a1b2c3d-5e6f-4a7b-9c8d-0e1f2a3b4c88","order":1,"enabled":true,"enforced":false}]},{"dn":"OU=Servers,DC=contoso,DC=local","path":"contoso.local/Servers","type":"OU","blockInheritance":false,"changed":"2026-11-02T08:00:00Z","links":[{"gpoId":"8a2f5b6c-3d4e-4f10-9b7a-2c1d0e8f7a22","order":1,"enabled":true,"enforced":false},{"gpoId":"f1a2b3c4-4d5e-4f6a-8b7c-9d0e1f2a3b77","order":2,"enabled":true,"enforced":false}]},{"dn":"OU=Web,OU=Servers,DC=contoso,DC=local","path":"contoso.local/Servers/Web","type":"OU","blockInheritance":false,"changed":"2026-11-02T08:00:00Z","links":[{"gpoId":"4e5f6a7b-9c0d-4e1f-9a2b-4c5d6e7f8acc","order":1,"enabled":true,"enforced":false},{"gpoId":"9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4eff","order":2,"enabled":true,"enforced":false}]},{"dn":"OU=Users,DC=contoso,DC=local","path":"contoso.local/Users","type":"OU","blockInheritance":false,"changed":"2026-11-02T08:00:00Z","links":[{"gpoId":"b3e1c9d4-5a6f-4b2e-8c1d-3e4f5a6b7c33","order":1,"enabled":true,"enforced":false},{"gpoId":"c5d6e7f8-1a2b-4c3d-9e4f-5a6b7c8d9e44","order":2,"enabled":true,"enforced":false}]},{"dn":"OU=Finance,OU=Users,DC=contoso,DC=local","path":"contoso.local/Users/Finance","type":"OU","blockInheritance":false,"changed":"2026-11-17T16:20:00Z","links":[{"gpoId":"1b2c3d4e-6f7a-4b8c-8d9e-1f2a3b4c5d99","order":1,"enabled":true,"enforced":false},{"gpoId":"b3e1c9d4-5a6f-4b2e-8c1d-3e4f5a6b7c33","order":2,"enabled":false,"enforced":false}]},{"dn":"CN=Bern,CN=Sites,CN=Configuration,DC=contoso,DC=local","path":"Site: Bern","type":"Site","blockInheritance":false,"changed":"2026-11-02T08:00:00Z","links":[{"gpoId":"5f6a7b8c-0d1e-4f2a-8b3c-5d6e7f8a9bdd","order":1,"enabled":true,"enforced":false}]}],"wmiFilters":[{"id":"a1b2c3d4-0000-4000-8000-000000000001","name":"Windows 11 clients","description":"Workstations running Windows 11","queries":[{"namespace":"root\\CIMv2","query":"SELECT * FROM Win32_OperatingSystem WHERE ProductType = 1 AND BuildNumber >= 22000"}],"author":"admin-jdoe@contoso.local","created":"2024-02-19T14:20:00Z","changed":"2026-12-04T12:40:00Z"},{"id":"a1b2c3d4-0000-4000-8000-000000000002","name":"Server 2022","description":"","queries":[{"namespace":"root\\CIMv2","query":"SELECT * FROM Win32_OperatingSystem WHERE ProductType <> 1 AND Version LIKE '10.0.20348%'"}],"author":"admin-jdoe@contoso.local","created":"2023-05-04T08:10:00Z","changed":"2023-05-04T08:10:00Z"},{"id":"a1b2c3d4-0000-4000-8000-000000000003","name":"Laptops (battery)","description":"Devices with a battery","queries":[{"namespace":"root\\CIMv2","query":"SELECT * FROM Win32_Battery"}],"author":"luca.rossi@contoso.local","created":"2025-01-08T10:00:00Z","changed":"2025-01-08T10:00:00Z"}],"health":[{"severity":"info","gpoId":"2c3d4e5f-7a8b-4c9d-9e0f-2a3b4c5d6eaa","gpoName":"Legacy Proxy Settings","message":"Not linked anywhere"},{"severity":"info","gpoId":"2c3d4e5f-7a8b-4c9d-9e0f-2a3b4c5d6eaa","gpoName":"Legacy Proxy Settings","message":"All settings are disabled"},{"severity":"info","gpoId":"3d4e5f6a-8b9c-4d0e-8f1a-3b4c5d6e7fbb","gpoName":"Test - Firewall Rules","message":"Not linked anywhere"},{"severity":"info","gpoId":"3d4e5f6a-8b9c-4d0e-8f1a-3b4c5d6e7fbb","gpoName":"Test - Firewall Rules","message":"Empty GPO: no settings have ever been saved"},{"severity":"warning","gpoId":"4e5f6a7b-9c0d-4e1f-9a2b-4c5d6e7f8acc","gpoName":"Web Server Hardening","message":"AD and SYSVOL versions differ (user 0/0, computer 8/7): replication problem or damaged GPO"},{"severity":"warning","gpoId":null,"gpoName":null,"message":"Link at contoso.local/Servers/Web points to a GPO that does not exist ({9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4eff})"}],"activity":[{"time":"2026-12-07T05:51:00Z","type":"SettingsChanged","gpoId":"4e5f6a7b-9c0d-4e1f-9a2b-4c5d6e7f8acc","gpoName":"Web Server Hardening","target":"","targetDn":"","detail":"Settings changed: computer settings v7 -> v8","by":["CONTOSO\\admin-jdoe"]},{"time":"2026-12-06T11:20:00Z","type":"GpoRenamed","gpoId":"c5d6e7f8-1a2b-4c3d-9e4f-5a6b7c8d9e44","gpoName":"Printers - Zurich","target":"","targetDn":"","detail":"Renamed from 'Printer Deployment' to 'Printers - Zurich'","by":["CONTOSO\\anna.meier"]},{"time":"2026-12-06T11:20:00Z","type":"SettingsChanged","gpoId":"c5d6e7f8-1a2b-4c3d-9e4f-5a6b7c8d9e44","gpoName":"Printers - Zurich","target":"","targetDn":"","detail":"Settings changed: user settings v12 -> v14","by":["CONTOSO\\anna.meier"]},{"time":"2026-12-04T12:40:00Z","type":"WmiFilterModified","gpoId":"","gpoName":"","target":"Windows 11 clients","targetDn":"","detail":"WMI filter 'Windows 11 clients' modified","by":["CONTOSO\\admin-jdoe"]},{"time":"2026-12-03T09:27:00Z","type":"PermissionsChanged","gpoId":"1b2c3d4e-6f7a-4b8c-8d9e-1f2a3b4c5d99","gpoName":"Finance - Restricted Apps","target":"","targetDn":"","detail":"Permissions: added CONTOSO\\GG-Finance-Externals: GpoApply (deny)","by":["CONTOSO\\admin-jdoe"]},{"time":"2026-12-02T13:02:00Z","type":"InheritanceBlocked","gpoId":"","gpoName":"","target":"contoso.local/Clients/Kiosk","targetDn":"OU=Kiosk,OU=Clients,DC=contoso,DC=local","detail":"Inheritance blocked at contoso.local/Clients/Kiosk","by":["CONTOSO\\luca.rossi"]},{"time":"2026-12-01T09:14:00Z","type":"LinkOrderChanged","gpoId":"","gpoName":"","target":"contoso.local/Clients","targetDn":"OU=Clients,DC=contoso,DC=local","detail":"Link order at contoso.local/Clients is now: Security Baseline - Windows 11, Microsoft Edge Settings, Windows Update for Business","by":["CONTOSO\\anna.meier"]},{"time":"2026-11-27T10:00:00Z","type":"GpoDeleted","gpoId":"6a7b8c9d-1e2f-4a3b-9c4d-6e7f8a9b0cee","gpoName":"Old Java Settings","target":"","targetDn":"","detail":"GPO deleted (last backup is kept)","by":["CONTOSO\\admin-jdoe"]},{"time":"2026-11-27T08:58:00Z","type":"LinkRemoved","gpoId":"6a7b8c9d-1e2f-4a3b-9c4d-6e7f8a9b0cee","gpoName":"Old Java Settings","target":"contoso.local/Clients","targetDn":"OU=Clients,DC=contoso,DC=local","detail":"Link at contoso.local/Clients removed","by":["CONTOSO\\admin-jdoe"]},{"time":"2026-11-24T11:52:00Z","type":"LinkEnforced","gpoId":"4c7e0d2a-9b1f-4e57-a3c2-1d8f6b0e9a11","gpoName":"Security Baseline - Windows 11","target":"contoso.local/Clients","targetDn":"OU=Clients,DC=contoso,DC=local","detail":"Link at contoso.local/Clients enforced","by":["CONTOSO\\admin-jdoe"]},{"time":"2026-11-24T11:48:00Z","type":"SettingsChanged","gpoId":"4c7e0d2a-9b1f-4e57-a3c2-1d8f6b0e9a11","gpoName":"Security Baseline - Windows 11","target":"","targetDn":"","detail":"Settings changed: computer settings v17 -> v20","by":["CONTOSO\\admin-jdoe"]},{"time":"2026-11-20T08:05:00Z","type":"StatusChanged","gpoId":"2c3d4e5f-7a8b-4c9d-9e0f-2a3b4c5d6eaa","gpoName":"Legacy Proxy Settings","target":"","targetDn":"","detail":"Status: AllSettingsEnabled -> AllSettingsDisabled","by":["CONTOSO\\admin-jdoe"]},{"time":"2026-11-17T16:20:00Z","type":"LinkDisabled","gpoId":"b3e1c9d4-5a6f-4b2e-8c1d-3e4f5a6b7c33","gpoName":"Drive Mappings","target":"contoso.local/Users/Finance","targetDn":"OU=Finance,OU=Users,DC=contoso,DC=local","detail":"Link at contoso.local/Users/Finance disabled","by":["CONTOSO\\luca.rossi"]},{"time":"2026-11-14T13:35:00Z","type":"LinkAdded","gpoId":"d7e8f9a0-2b3c-4d5e-8f6a-7b8c9d0e1f55","gpoName":"BitLocker - Laptops","target":"contoso.local/Clients/Laptops","targetDn":"OU=Laptops,OU=Clients,DC=contoso,DC=local","detail":"Linked to contoso.local/Clients/Laptops (enabled)","by":["CONTOSO\\admin-jdoe"]},{"time":"2026-11-12T09:41:00Z","type":"SettingsChanged","gpoId":"e9f0a1b2-3c4d-4e5f-9a6b-8c9d0e1f2a66","gpoName":"Microsoft Edge Settings","target":"","targetDn":"","detail":"Settings changed: user settings v9 -> v11","by":["CONTOSO\\anna.meier"]},{"time":"2026-11-09T06:00:00Z","type":"Baseline","gpoId":"","gpoName":"","target":"","targetDn":"","detail":"Initial snapshot: 14 GPOs, 10 linked locations, 3 WMI filters","by":[]},{"time":"12/05/2026 09:10:00","type":"GpoCreated","gpoId":"3d4e5f6a-8b9c-4d0e-8f1a-3b4c5d6e7fbb","gpoName":"Test - Firewall Rules","target":"","targetDn":"","detail":"GPO created","by":["CONTOSO\\luca.rossi"]},{"time":"11/14/2026 13:12:00","type":"GpoCreated","gpoId":"d7e8f9a0-2b3c-4d5e-8f6a-7b8c9d0e1f55","gpoName":"BitLocker - Laptops","target":"","targetDn":"","detail":"GPO created","by":["CONTOSO\\admin-jdoe"]}]}</script>
+<script>
+(function () {
+  'use strict';
+  var D = JSON.parse(document.getElementById('gpo-data').textContent);
+  var arr = function (v) { return Array.isArray(v) ? v : (v == null ? [] : [v]); };
+  ['gpos', 'soms', 'wmiFilters', 'health', 'activity'].forEach(function (k) { D[k] = arr(D[k]); });
+  D.gpos.forEach(function (g) { g.links = arr(g.links); g.permissions = arr(g.permissions); });
+  D.soms.forEach(function (s) { s.links = arr(s.links); });
+  D.wmiFilters.forEach(function (w) { w.queries = arr(w.queries); });
+  D.activity.forEach(function (a) { a.by = arr(a.by); });
+
+  var gpoById = {};
+  D.gpos.forEach(function (g) { gpoById[g.id] = g; });
+  var healthBy = {};
+  D.health.forEach(function (h) { if (h.gpoId) (healthBy[h.gpoId] = healthBy[h.gpoId] || []).push(h); });
+
+  var STATUS = {
+    AllSettingsEnabled: ['Enabled', 'ok'],
+    UserSettingsDisabled: ['User settings disabled', 'warn'],
+    ComputerSettingsDisabled: ['Computer settings disabled', 'warn'],
+    AllSettingsDisabled: ['All settings disabled', 'bad']
+  };
+  var TYPES = {
+    Baseline: 'Initial snapshot', GpoCreated: 'GPO created', GpoDeleted: 'GPO deleted', GpoRestored: 'GPO restored',
+    GpoRenamed: 'Renamed', StatusChanged: 'Status changed', SettingsChanged: 'Settings changed',
+    WmiFilterChanged: 'WMI filter assigned', DescriptionChanged: 'Description changed', OwnerChanged: 'Owner changed',
+    PermissionsChanged: 'Permissions changed', LinkAdded: 'Link added', LinkRemoved: 'Link removed',
+    LinkEnabled: 'Link enabled', LinkDisabled: 'Link disabled', LinkEnforced: 'Link enforced',
+    LinkUnenforced: 'Link not enforced', LinkOrderChanged: 'Link order changed',
+    InheritanceBlocked: 'Inheritance blocked', InheritanceUnblocked: 'Inheritance unblocked',
+    WmiFilterCreated: 'WMI filter created', WmiFilterModified: 'WMI filter modified', WmiFilterDeleted: 'WMI filter deleted'
+  };
+  var TYPE_CLASS = { GpoDeleted: 'bad', LinkRemoved: 'bad', LinkDisabled: 'warn', InheritanceBlocked: 'warn', WmiFilterDeleted: 'bad', GpoCreated: 'ok', LinkAdded: 'ok', LinkEnabled: 'ok', GpoRestored: 'ok' };
+  var TABS = [['overview', 'Overview'], ['gpos', 'GPOs'], ['links', 'Links'], ['wmi', 'WMI filters'], ['activity', 'Activity']];
+
+  var ui = { q: '', show: '', deleted: false, lq: '', aq: '', atype: '' };
+  var renderList = null;
+
+  function esc(s) {
+    return s == null ? '' : String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmt(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    return isNaN(d) ? esc(iso) : d.toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  }
+  function chip(text, cls) { return '<span class="chip ' + (cls || '') + '">' + esc(text) + '</span>'; }
+  function statusChip(g) {
+    if (g.deleted) return chip('Deleted', 'bad');
+    var s = STATUS[g.status] || [g.status, ''];
+    return chip(s[0], s[1]);
+  }
+  function gpoLink(id, fallback) {
+    var g = gpoById[id];
+    if (g) return '<a href="#gpo/' + esc(id) + '">' + esc(g.name) + '</a>' + (g.deleted ? ' ' + chip('deleted', 'bad') : '');
+    if (fallback) return esc(fallback);
+    return id ? chip('Missing GPO {' + id + '}', 'bad') : '';
+  }
+  function yesNo(v, yes, no, yesCls, noCls) { return v ? chip(yes, yesCls) : chip(no, noCls); }
+  function linkCounts(g) {
+    var en = g.links.filter(function (l) { return l.enabled; }).length;
+    return { enabled: en, total: g.links.length };
+  }
+  function table(head, rows, empty) {
+    if (!rows.length) return '<div class="empty">' + esc(empty || 'Nothing to show.') + '</div>';
+    return '<table><thead><tr>' + head.map(function (h) { return '<th>' + h + '</th>'; }).join('') +
+      '</tr></thead><tbody>' + rows.join('') + '</tbody></table>';
+  }
+
+  function activityRows(list, withGpo) {
+    return list.map(function (a) {
+      var label = TYPES[a.type] || a.type;
+      var subject = a.gpoId ? gpoLink(a.gpoId, a.gpoName) : esc(a.gpoName || a.target || '');
+      var by = a.by.length ? esc(a.by.join(', ')) : '<span class="muted">' + (D.auditEnabled ? 'unknown' : '') + '</span>';
+      return '<tr><td class="num">' + fmt(a.time) + '</td><td>' + chip(label, TYPE_CLASS[a.type]) + '</td>' +
+        (withGpo ? '<td>' + subject + '</td>' : '') + '<td>' + esc(a.detail) + '</td><td class="nowrap">' + by + '</td></tr>';
+    });
+  }
+  function activityTable(list, withGpo, empty) {
+    var head = ['Time', 'Event'].concat(withGpo ? ['GPO / object'] : []).concat(['Detail', 'Changed by']);
+    return table(head, activityRows(list, withGpo), empty || 'No changes recorded yet.');
+  }
+  function healthTable(list, withGpo) {
+    var rows = list.slice().sort(function (a, b) { return (a.severity === 'warning' ? 0 : 1) - (b.severity === 'warning' ? 0 : 1); })
+      .map(function (h) {
+        return '<tr><td>' + chip(h.severity === 'warning' ? 'Warning' : 'Info', h.severity === 'warning' ? 'warn' : 'info') + '</td>' +
+          (withGpo ? '<td>' + (h.gpoId ? gpoLink(h.gpoId, h.gpoName) : '<span class="muted">(link)</span>') + '</td>' : '') +
+          '<td>' + esc(h.message) + '</td></tr>';
+      });
+    return table(['Severity'].concat(withGpo ? ['GPO'] : []).concat(['Finding']), rows, 'No findings.');
+  }
+
+  // ---------- Views
+  function viewOverview() {
+    var active = D.gpos.filter(function (g) { return !g.deleted; });
+    var linked = active.filter(function (g) { return g.links.length; });
+    var warnings = D.health.filter(function (h) { return h.severity === 'warning'; });
+    var weekAgo = Date.now() - 7 * 864e5;
+    var recent = D.activity.filter(function (a) { return a.type !== 'Baseline' && new Date(a.time).getTime() >= weekAgo; });
+    var tiles = [
+      [active.length, 'GPOs'], [linked.length, 'Linked'], [active.length - linked.length, 'Not linked'],
+      [D.soms.length, 'Linked locations'], [D.wmiFilters.length, 'WMI filters'],
+      [warnings.length, 'Warnings'], [recent.length, 'Changes (7 days)'],
+      [D.gpos.length - active.length, 'Deleted (kept)']
+    ];
+    return '<div class="tiles">' + tiles.map(function (t) {
+      return '<div class="tile"><div class="v">' + t[0] + '</div><div class="l">' + esc(t[1]) + '</div></div>';
+    }).join('') + '</div>' +
+      '<div class="panel"><h2>Health</h2>' + healthTable(D.health, true) + '</div>' +
+      '<div class="panel"><h2>Recent changes</h2>' + activityTable(D.activity.slice(0, 15), true) +
+      (D.activity.length > 15 ? '<div class="note"><a href="#activity">All changes</a></div>' : '') + '</div>';
+  }
+
+  function viewGpos() {
+    renderList = function () {
+      var q = ui.q.toLowerCase();
+      var rows = D.gpos.filter(function (g) {
+        if (g.deleted && !ui.deleted) return false;
+        if (q && g.name.toLowerCase().indexOf(q) < 0 && g.id.indexOf(q) < 0) return false;
+        if (ui.show === 'unlinked' && g.links.length) return false;
+        if (ui.show === 'warnings' && !(healthBy[g.id] || []).some(function (h) { return h.severity === 'warning'; })) return false;
+        if (STATUS[ui.show] && g.status !== ui.show) return false;
+        return true;
+      }).map(function (g) {
+        var c = linkCounts(g);
+        var h = healthBy[g.id] || [];
+        var w = h.filter(function (x) { return x.severity === 'warning'; }).length;
+        var userMis = g.userVersionAd !== g.userVersionSysvol, compMis = g.computerVersionAd !== g.computerVersionSysvol;
+        return '<tr data-href="#gpo/' + esc(g.id) + '"><td><a href="#gpo/' + esc(g.id) + '">' + esc(g.name) + '</a></td>' +
+          '<td>' + statusChip(g) + '</td>' +
+          '<td class="num">' + (c.total ? c.enabled + ' / ' + c.total : '<span class="muted">none</span>') + '</td>' +
+          '<td class="num' + (userMis ? ' mismatch' : '') + '">' + g.userVersionAd + (userMis ? ' / ' + g.userVersionSysvol : '') + '</td>' +
+          '<td class="num' + (compMis ? ' mismatch' : '') + '">' + g.computerVersionAd + (compMis ? ' / ' + g.computerVersionSysvol : '') + '</td>' +
+          '<td class="num">' + fmt(g.modified) + '</td>' +
+          '<td>' + (w ? chip(w + ' warning' + (w > 1 ? 's' : ''), 'warn') : (h.length ? chip(h.length + ' info', 'info') : '')) + '</td></tr>';
+      });
+      document.getElementById('list').innerHTML =
+        table(['Name', 'Status', 'Links (enabled / total)', 'User version', 'Computer version', 'Modified', 'Health'], rows, 'No GPOs match.') +
+        '<div class="note">' + rows.length + ' shown. A version shown as "a / b" means AD and SYSVOL differ.</div>';
+    };
+    var statusOpts = Object.keys(STATUS).map(function (k) { return '<option value="' + k + '">' + esc(STATUS[k][0]) + '</option>'; }).join('');
+    return '<div class="panel"><div class="toolbar">' +
+      '<input type="search" data-f="q" placeholder="Search name or GUID" value="' + esc(ui.q) + '">' +
+      '<select data-f="show"><option value="">All GPOs</option><option value="unlinked">Not linked</option>' +
+      '<option value="warnings">With warnings</option>' + statusOpts + '</select>' +
+      '<label class="check"><input type="checkbox" data-f="deleted"' + (ui.deleted ? ' checked' : '') + '> Show deleted</label>' +
+      '</div><div id="list"></div></div>';
+  }
+
+  function viewGpo(id) {
+    var g = gpoById[id];
+    if (!g) return '<div class="panel">GPO not found. <a href="#gpos">Back to the list</a></div>';
+    var hist = D.activity.filter(function (a) { return a.gpoId === id; });
+    var health = healthBy[id] || [];
+    var verRow = function (side, ad, sv, enabled) {
+      var mis = ad !== sv;
+      return '<tr><td>' + side + '</td><td class="num' + (mis ? ' mismatch' : '') + '">' + ad + '</td><td class="num' + (mis ? ' mismatch' : '') + '">' + sv + '</td><td>' +
+        yesNo(enabled, 'Enabled', 'Disabled', 'ok', 'warn') + '</td></tr>';
+    };
+    var userOn = !g.deleted && (g.status === 'AllSettingsEnabled' || g.status === 'ComputerSettingsDisabled');
+    var compOn = !g.deleted && (g.status === 'AllSettingsEnabled' || g.status === 'UserSettingsDisabled');
+    var links = g.links.slice().sort(function (a, b) { return a.som.localeCompare(b.som); }).map(function (l) {
+      return '<tr><td>' + esc(l.som) + '</td><td>' + esc(l.somType) + '</td><td class="num">' + l.order + '</td><td>' +
+        yesNo(l.enabled, 'Enabled', 'Disabled', 'ok', 'warn') + '</td><td>' + (l.enforced ? chip('Enforced', 'info') : '<span class="muted">No</span>') + '</td></tr>';
+    });
+    var perms = g.permissions.map(function (p) {
+      return '<tr><td>' + esc(p.trustee) + '</td><td>' + esc(p.type) + '</td><td>' + (p.permission === 'GpoApply' ? chip('Apply (security filter)', 'ok') : esc(p.permission)) +
+        '</td><td>' + (p.denied ? chip('Deny', 'bad') : 'Allow') + '</td><td>' + (p.inherited ? 'Yes' : 'No') + '</td></tr>';
+    });
+    var restore = 'Restore-GPO -Guid ' + g.id + ' -Path "' + D.dataPath + '\\gpos\\' + g.id + '\\backup"';
+    var actions = [];
+    if (D.htmlSettingsReports) actions.push('<a href="gpos/' + esc(g.id) + '.html" target="_blank">Open full settings report</a>');
+    return '<p><a href="#gpos">&larr; All GPOs</a></p>' +
+      '<div class="panel"><h3 style="font-size:17px">' + esc(g.name) + ' ' + statusChip(g) + '</h3>' +
+      '<dl class="kv">' +
+      '<dt>GUID</dt><dd class="mono">' + esc(g.id) + '</dd>' +
+      '<dt>Created</dt><dd>' + fmt(g.created) + '</dd>' +
+      '<dt>Last modified</dt><dd>' + fmt(g.modified) + '</dd>' +
+      (g.deleted ? '<dt>Deleted</dt><dd>' + chip('detected ' + fmt(g.deletedDetected), 'bad') + '</dd>' : '') +
+      '<dt>Owner</dt><dd>' + esc(g.owner) + '</dd>' +
+      '<dt>WMI filter</dt><dd>' + (g.wmiFilter ? esc(g.wmiFilter) : '<span class="muted">none</span>') + '</dd>' +
+      '<dt>Description</dt><dd>' + (g.description ? esc(g.description) : '<span class="muted">none</span>') + '</dd>' +
+      '</dl>' + (actions.length ? '<div style="margin-top:12px">' + actions.join(' · ') + '</div>' : '') + '</div>' +
+      '<div class="grid2">' +
+      '<div class="panel"><h2>Versions (revisions)</h2>' +
+      table(['Side', 'AD', 'SYSVOL', 'Side status'], [verRow('User', g.userVersionAd, g.userVersionSysvol, userOn), verRow('Computer', g.computerVersionAd, g.computerVersionSysvol, compOn)]) +
+      '<div class="note">Every saved change increases the version. AD and SYSVOL should always match.</div></div>' +
+      '<div class="panel"><h2>Health</h2>' + healthTable(health, false) + '</div>' +
+      '</div><div style="height:16px"></div>' +
+      '<div class="panel"><h2>Links</h2>' + table(['Location', 'Type', 'Link order', 'Link', 'Enforced'], links, 'Not linked anywhere.') + '</div>' +
+      '<div class="panel"><h2>Permissions and security filtering</h2>' + table(['Trustee', 'Type', 'Permission', 'Allow / Deny', 'Inherited'], perms, 'No permissions recorded.') + '</div>' +
+      '<div class="panel"><h2>History</h2>' + activityTable(hist, false, 'No changes recorded for this GPO yet.') + '</div>' +
+      (D.nativeBackup ? '<div class="panel"><h2>Restore</h2><div class="muted">Restores the last backup (settings and permissions, not links) on a machine with GPMC:</div><pre>' + esc(restore) + '</pre>' +
+        '<div class="note">Older versions are in the Git history of gpos/' + esc(g.id) + '/backup.</div></div>' : '');
+  }
+
+  function viewLinks() {
+    renderList = function () {
+      var q = ui.lq.toLowerCase();
+      var html = D.soms.filter(function (s) {
+        if (!q) return true;
+        if (s.path.toLowerCase().indexOf(q) >= 0) return true;
+        return s.links.some(function (l) { var g = gpoById[l.gpoId]; return g && g.name.toLowerCase().indexOf(q) >= 0; });
+      }).map(function (s) {
+        var rows = s.links.slice().sort(function (a, b) { return a.order - b.order; }).map(function (l) {
+          var g = gpoById[l.gpoId];
+          return '<tr><td class="num">' + l.order + '</td><td>' + gpoLink(l.gpoId) + '</td><td>' +
+            yesNo(l.enabled, 'Enabled', 'Disabled', 'ok', 'warn') + '</td><td>' + (l.enforced ? chip('Enforced', 'info') : '<span class="muted">No</span>') +
+            '</td><td>' + (g ? statusChip(g) : '') + '</td></tr>';
+        });
+        return '<div class="som"><h3>' + esc(s.path) + ' ' + chip(s.type) + (s.blockInheritance ? ' ' + chip('Inheritance blocked', 'warn') : '') + '</h3>' +
+          table(['Link order', 'GPO', 'Link', 'Enforced', 'GPO status'], rows, 'No links, inheritance is blocked here.') + '</div>';
+      });
+      document.getElementById('list').innerHTML = html.length ? html.join('') : '<div class="empty">Nothing matches.</div>';
+    };
+    return '<div class="panel"><div class="toolbar"><input type="search" data-f="lq" placeholder="Search location or GPO" value="' + esc(ui.lq) + '">' +
+      '<span class="muted">Link order 1 has the highest precedence at its location.</span></div><div id="list"></div></div>';
+  }
+
+  function viewWmi() {
+    var rows = D.wmiFilters.map(function (w) {
+      var users = D.gpos.filter(function (g) { return g.wmiFilter === w.name && !g.deleted; })
+        .map(function (g) { return gpoLink(g.id); });
+      var q = w.queries.map(function (x) { return '<pre>' + esc(x.namespace) + ': ' + esc(x.query) + '</pre>'; }).join('');
+      return '<tr><td>' + esc(w.name) + '</td><td>' + esc(w.description) + '</td><td>' + q + '</td><td>' +
+        (users.length ? users.join('<br>') : '<span class="muted">not used</span>') + '</td><td class="num">' + fmt(w.changed) + '</td></tr>';
+    });
+    return '<div class="panel"><h2>WMI filters</h2>' + table(['Name', 'Description', 'Queries', 'Used by', 'Changed'], rows, 'No WMI filters.') + '</div>';
+  }
+
+  function viewActivity() {
+    renderList = function () {
+      var q = ui.aq.toLowerCase();
+      var list = D.activity.filter(function (a) {
+        if (ui.atype && a.type !== ui.atype) return false;
+        if (!q) return true;
+        return [a.gpoName, a.target, a.detail, a.by.join(' ')].join(' ').toLowerCase().indexOf(q) >= 0;
+      });
+      document.getElementById('list').innerHTML = activityTable(list.slice(0, 1000), true, 'Nothing matches.') +
+        (list.length > 1000 ? '<div class="note">Showing 1000 of ' + list.length + '. Narrow the search to see more.</div>' : '');
+    };
+    var used = {};
+    D.activity.forEach(function (a) { used[a.type] = true; });
+    var opts = Object.keys(TYPES).filter(function (k) { return used[k]; })
+      .map(function (k) { return '<option value="' + k + '"' + (ui.atype === k ? ' selected' : '') + '>' + esc(TYPES[k]) + '</option>'; }).join('');
+    return '<div class="panel"><div class="toolbar"><input type="search" data-f="aq" placeholder="Search GPO, detail or user" value="' + esc(ui.aq) + '">' +
+      '<select data-f="atype"><option value="">All events</option>' + opts + '</select>' +
+      (D.auditEnabled ? '' : '<span class="muted">"Changed by" needs the Audit option in config.psd1.</span>') +
+      '</div><div id="list"></div></div>';
+  }
+
+  // ---------- Router
+  function route() {
+    var parts = (location.hash.slice(1) || 'overview').split('/');
+    var page = parts[0], arg = parts[1];
+    document.getElementById('nav').innerHTML = TABS.map(function (t) {
+      var active = page === t[0] || (page === 'gpo' && t[0] === 'gpos');
+      return '<a href="#' + t[0] + '"' + (active ? ' class="active"' : '') + '>' + t[1] + '</a>';
+    }).join('');
+    renderList = null;
+    var views = { overview: viewOverview, gpos: viewGpos, links: viewLinks, wmi: viewWmi, activity: viewActivity, gpo: function () { return viewGpo(arg); } };
+    document.getElementById('app').innerHTML = (views[page] || viewOverview)();
+    var sel = document.querySelector('select[data-f="show"]');
+    if (sel) sel.value = ui.show;
+    if (renderList) renderList();
+    window.scrollTo(0, 0);
+  }
+
+  document.addEventListener('input', function (e) {
+    var f = e.target.getAttribute && e.target.getAttribute('data-f');
+    if (!f) return;
+    ui[f] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    if (renderList) renderList();
+  });
+  document.addEventListener('click', function (e) {
+    if (e.target.closest('a')) return;
+    var tr = e.target.closest('tr[data-href]');
+    if (tr) location.hash = tr.getAttribute('data-href');
+  });
+  window.addEventListener('hashchange', route);
+
+  var git = '';
+  if (D.git && D.git.enabled) {
+    if (D.git.error && !D.git.commit) git = ' · ' + chip('Git failed', 'bad');
+    else git = ' · Git ' + (D.git.commit ? 'commit <span class="mono">' + esc(D.git.commit) + '</span>' : '') +
+      (D.git.pushed === false ? ' ' + chip('push failed', 'bad') : (D.git.pushed ? ' pushed' : ''));
+  }
+  document.getElementById('meta').innerHTML = esc(D.domain) + ' · read from ' + esc(D.dc) + ' · ' + fmt(D.generated) + git +
+    (D.warnings ? ' · ' + chip(D.warnings + ' warning(s) in the log', 'warn') : '');
+  route();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,184 @@
+# GpoBackup
+
+**Back up every Group Policy Object, see every change, keep the history in Git.**
+One PowerShell script, one config file, one scheduled task on your domain controller. No server, no database, no web app.
+
+[![Tests](https://github.com/eliasthecactus/gpo-backup/actions/workflows/tests.yml/badge.svg)](https://github.com/eliasthecactus/gpo-backup/actions/workflows/tests.yml)
+![PowerShell 5.1+](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE?logo=powershell&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
+**[Open the example report](https://eliasthecactus.github.io/gpo-backup/)** (fictional data)
+
+![Overview of the report](docs/images/overview.png)
+
+## What it does
+
+Every run (e.g. every 4 hours) the script:
+
+- **backs up** every GPO with `Backup-GPO`, so it can be restored with `Restore-GPO`
+- **records the settings** of every GPO (`Get-GPOReport` XML), its versions, status, owner, WMI filter and permissions (including security filtering)
+- **records every link** on the domain, OUs and sites: enabled or disabled, enforced, link order, blocked inheritance
+- **compares** the result with the previous run and writes a change history:
+  GPO created / deleted / renamed / restored, settings changed (with version numbers), status changed, permissions changed, WMI filter assigned,
+  link added / removed / enabled / disabled / enforced, link order changed, inheritance blocked, WMI filters created / modified / deleted
+- **finds out who** made a change (optional, from Security event 5136 on the DCs)
+- **commits and pushes** everything to a Git repository (Gitea, GitHub, GitLab, ...) so every revision is kept, with readable commit messages like
+  `Drive Mappings: Link at contoso.local/Users/Finance disabled (by CONTOSO\luca.rossi)`
+- **builds an HTML report** (`report\index.html`): a single file that works offline
+
+| GPO details, versions, links, permissions, history | All links per location |
+|---|---|
+| ![GPO detail](docs/images/gpo-detail.png) | ![Links](docs/images/links.png) |
+
+The report also checks the health of your GPOs:
+
+- AD and SYSVOL versions differ (replication problem or damaged GPO)
+- GPO applies to nobody (no *Apply Group Policy* permission)
+- not linked anywhere, or all links disabled
+- all settings disabled, empty GPO, a disabled side that still contains settings
+- links pointing to GPOs that no longer exist
+
+## Read-only by design
+
+GpoBackup **never writes to Active Directory, SYSVOL or any GPO**. It only reads:
+
+- LDAP searches for GPO objects, links (`gPLink`, `gPOptions`), WMI filters and the list of DCs
+- `Get-GPO`, `Get-GPPermission`, `Get-GPOReport`, `Backup-GPO` (reads the GPO, writes the copy to the local backup folder)
+- `Get-WinEvent` on the Security log (only if auditing is enabled in the config)
+
+It writes only to its own folders (`data`, `report`, `logs`, `state.json`) and pushes to the Git remote you configure. Restoring is always a manual step: the report shows the `Restore-GPO` command, the script never runs it.
+
+## Requirements
+
+- Windows Server 2016 or newer with Windows PowerShell 5.1 (PowerShell 7 works too)
+- The GroupPolicy module: present on every DC; on a member server install RSAT *Group Policy Management Tools*
+- For the Git backup: [Git for Windows](https://git-scm.com/download/win) 2.31 or newer
+
+## Quick start
+
+1. Download the [latest release](https://github.com/eliasthecactus/gpo-backup/releases/latest) (or clone the repo) and copy the folder to the DC, e.g. `C:\GpoBackup`.
+2. Copy `config.example.psd1` to `config.psd1` and adjust it (see below).
+3. Run it once by hand in an elevated PowerShell:
+   ```powershell
+   cd C:\GpoBackup
+   .\GpoBackup.ps1
+   ```
+   Then open `C:\GpoBackup\report\index.html`.
+4. Register the scheduled task (runs as SYSTEM, interval from the config):
+   ```powershell
+   .\Install-GpoBackupTask.ps1 -RunNow
+   ```
+   Run the installer again after changing the schedule to update the task.
+
+The installer restricts the script folder (and `secrets`) to SYSTEM and Administrators: the task runs as SYSTEM on a DC, so anyone who could edit the script could run code as SYSTEM.
+
+## Configuration
+
+Everything lives in [`config.psd1`](config.example.psd1):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `BasePath` | script folder | Where `data`, `report` and `logs` are created |
+| `DataPath`, `ReportPath`, `LogPath` | below `BasePath` | Optional overrides, e.g. the report on a file share |
+| `Domain`, `Server` | current domain, any DC | Which domain and DC to read from |
+| `NativeBackup` | `$true` | `Backup-GPO` per GPO, rewritten only when the GPO changes |
+| `HtmlSettingsReports` | `$true` | Microsoft's per-GPO HTML settings report, linked from the report |
+| `LogRetentionDays` | `30` | Delete older log files |
+| `ActivityRetentionDays` | `0` (forever) | Trim the change history |
+| `Audit.Enabled` | `$false` | Look up who made a change (see below) |
+| `Audit.DomainControllers` | all DCs | Which DCs' Security logs to read |
+| `Git.Enabled` | `$false` | Commit and push the `data` folder |
+| `Git.Remote`, `Git.Branch` | | Repository URL (HTTPS or SSH) and branch; empty remote = local history only |
+| `Git.TokenFile`, `Git.TokenUser` | | HTTPS: file with an access token and the user it belongs to |
+| `Git.SshKeyFile` | | SSH: private key of a deploy key with write access |
+| `Schedule.IntervalHours` | `4` | 1 to 23 = every n hours, 24 / 48 / ... = every n days |
+| `Schedule.StartTime` | `06:00` | First run of the day |
+
+## Git backup
+
+1. Create an **empty** private repository, e.g. `it/gpo-backup` in your Gitea.
+2. Choose how the script authenticates:
+   - **HTTPS + token:** a dedicated user (e.g. `gpo-backup`) with write access to that repository only and an access token with the `write:repository` scope. Save the token in `C:\GpoBackup\secrets\gitea-token.txt`, set `Git.TokenFile` and `Git.TokenUser`.
+   - **SSH + deploy key** (narrowest access): `ssh-keygen -t ed25519 -f C:\GpoBackup\secrets\id_ed25519 -N '""'`, add the public key to the repository as a deploy key **with write access**, set `Git.Remote` to the `ssh://` URL and `Git.SshKeyFile` to the private key.
+3. Set `Git.Enabled = $true` and run the installer again so it locks down `secrets`.
+
+The token only reaches Git through environment variables of the running process. It is never written to `.git\config` or the repository. A run commits only when something changed and pushes every time, so a failed push is caught up on the next run.
+
+The repository gets a generated `README.md` with all GPOs and the latest changes, so it is readable directly in Gitea:
+
+```
+data\
+  gpos\<GUID>\gpo.json     metadata, versions, status, WMI filter, links, permissions
+  gpos\<GUID>\report.xml   all settings (Get-GPOReport, without volatile parts)
+  gpos\<GUID>\backup\      native Backup-GPO backup
+  links.json               every linked location with links, order, enabled, enforced, blocked inheritance
+  wmi-filters.json         all WMI filters with their queries
+  activity.json            change history
+  README.md                overview
+```
+
+Deleted GPOs keep their folder and last backup and are marked `"deleted": true`.
+
+## Who changed what (optional)
+
+Without auditing, the history shows **what** changed and **when**. To also see **who**:
+
+1. In the *Default Domain Controllers Policy*: *Computer Configuration > Policies > Windows Settings > Security Settings > Advanced Audit Policy Configuration > DS Access > Audit Directory Service Changes* = **Success**.
+2. Make sure the objects have an audit entry (SACL): on `CN=Policies,CN=System,DC=...` and the domain / OUs, *Everyone*, *Success*, *Write all properties* and *Create / Delete groupPolicyContainer objects*, for this object and all descendants. Many domains have this already.
+3. To read the Security log of **other** DCs, add the account the task runs as to *Event Log Readers* (for SYSTEM on a DC: the *Domain Controllers* group) and allow *Remote Event Log Management* in the firewall. Otherwise set `Audit.DomainControllers` to the local DC only.
+4. Set `Audit.Enabled = $true`.
+
+The script matches events 5136 (modified), 5137 (created) and 5141 (deleted) since the last run to the changes it found.
+
+## Restore
+
+Every GPO page of the report shows the command:
+
+```powershell
+Restore-GPO -Guid <GUID> -Path "C:\GpoBackup\data\gpos\<GUID>\backup"
+```
+
+This restores settings and permissions (also of a deleted GPO), not links; those are in `links.json` and the report. For an older version, check out that revision from Git first:
+
+```powershell
+git -C C:\GpoBackup\data log --oneline -- gpos/<GUID>
+git -C C:\GpoBackup\data worktree add C:\Temp\gpo-old <commit>
+Restore-GPO -Guid <GUID> -Path "C:\Temp\gpo-old\gpos\<GUID>\backup"
+```
+
+To copy settings into another GPO or domain use `Import-GPO -BackupGpoName ... -TargetName ... -Path ...`.
+
+## Running on a member server
+
+Install RSAT *Group Policy Management Tools*, create a gMSA (domain users can read GPOs by default) and register the task with it:
+
+```powershell
+.\Install-GpoBackupTask.ps1 -GmsaAccount 'CONTOSO\gmsa-gpobackup$'
+```
+
+A gMSA without admin rights can only read GPOs, so it could not change them even by mistake.
+
+## Development
+
+```powershell
+pwsh ./tests/Invoke-Tests.ps1        # parsing, change detection, health checks, report, Git (no domain needed)
+pwsh ./tests/New-SampleReport.ps1    # rebuilds the example report in docs/index.html
+```
+
+The tests run on Windows PowerShell 5.1, PowerShell 7 on Windows and PowerShell 7 on Linux in GitHub Actions. The example report simulates four weeks of changes in a fictional domain and runs them through the real change detection and report code.
+
+The parts that need a domain (LDAP, the GroupPolicy cmdlets, the event log) are not covered by the automated tests. If something does not work in your environment, please [open an issue](https://github.com/eliasthecactus/gpo-backup/issues) with the log from `logs\`.
+
+## Troubleshooting
+
+- The task history shows the result: `0` = success (warnings are in the log), `1` = failed (see the log).
+- `git push failed`: check the token or deploy key and that the repository was created empty. Commits stay local until the push works.
+- The first run takes longer (a backup and report for every GPO); later runs only process GPOs that changed.
+
+## AI disclosure
+
+This project was written with the help of an AI assistant (Claude). Review and test it in your environment before relying on it.
+
+## License
+
+[MIT](LICENSE)

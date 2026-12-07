@@ -1,0 +1,64 @@
+# GpoBackup configuration. Copy this file to config.psd1 and adjust it.
+# Only literal values are allowed here (no variables or commands).
+@{
+    # Folder for data, report and logs. Default: the folder the script is in.
+    BasePath              = 'C:\GpoBackup'
+
+    # Optional overrides (default: <BasePath>\data, \report, \logs).
+    # DataPath is the Git repository. ReportPath can be a share, e.g. '\\fileserver\it$\gpo-report'.
+    # DataPath   = ''
+    # ReportPath = ''
+    # LogPath    = ''
+
+    # Domain and DC to read from. Empty = the domain of this computer, any DC (on a DC: itself).
+    Domain                = ''
+    Server                = ''
+
+    # Native Backup-GPO backup per GPO (restorable with Restore-GPO). Only rewritten when a GPO changes.
+    NativeBackup          = $true
+
+    # Microsoft's per-GPO HTML settings report, linked from the GPO page of the report.
+    HtmlSettingsReports   = $true
+
+    # Keep log files this many days.
+    LogRetentionDays      = 30
+
+    # Keep change history entries this many days. 0 = forever (Git keeps everything anyway).
+    ActivityRetentionDays = 0
+
+    # Who made a change: reads Security events 5136/5137/5141 from the DCs.
+    # Needs "Audit Directory Service Changes" (Success) on the Domain Controllers, see README.md.
+    Audit                 = @{
+        Enabled           = $false
+        # Empty = all DCs of the domain. Reading another DC's log needs Event Log Readers rights there.
+        DomainControllers = @()
+    }
+
+    Git                   = @{
+        Enabled     = $false
+
+        # Empty Remote = local Git history only (still gives you every revision).
+        Remote      = 'https://gitea.example.local/it/gpo-backup.git'
+        Branch      = 'main'
+        AuthorName  = 'GPO Backup'
+        AuthorEmail = 'gpo-backup@example.local'
+
+        # HTTPS: file containing an access token of a Gitea user with write access to the repo.
+        TokenFile   = 'C:\GpoBackup\secrets\gitea-token.txt'
+        TokenUser   = 'gpo-backup'
+
+        # SSH instead of HTTPS: set Remote to the ssh:// URL, clear TokenFile and point to the
+        # private key of a Gitea deploy key (with write access). known_hosts is kept next to it.
+        SshKeyFile  = ''
+
+        # Empty = git.exe from PATH or C:\Program Files\Git\cmd\git.exe
+        GitExe      = ''
+    }
+
+    # Used by Install-GpoBackupTask.ps1.
+    # IntervalHours: 1-23 = repeat every n hours, 24/48/... = every n days at StartTime.
+    Schedule              = @{
+        IntervalHours = 4
+        StartTime     = '06:00'
+    }
+}
