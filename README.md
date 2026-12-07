@@ -23,7 +23,7 @@ Every run (e.g. every 4 hours) the script:
   GPO created / deleted / renamed / restored, **which settings changed** (old and new value), status changed, permissions changed, WMI filter assigned,
   link added / removed / enabled / disabled / enforced, link order changed, inheritance blocked, WMI filters created / modified / deleted
 - **finds out who** made a change (optional, from Security event 5136 on the DCs)
-- **commits and pushes** everything to a Git repository (Gitea, GitHub, GitLab, ...) so every revision is kept, with readable commit messages like
+- **keeps every version** in Git, locally on the server or pushed to a Git server (Gitea, GitHub, GitLab, ...), with readable commit messages like
   `Drive Mappings: Link at contoso.local/Users/Finance disabled (by CONTOSO\luca.rossi)`
 - **builds an HTML report** (`report\index.html`): a single file that works offline
 - **mails the changes** to one or more people (optional, through your SMTP server), and tells them when a run fails
@@ -106,6 +106,12 @@ Everything lives in [`config.psd1`](config.example.psd1):
 
 ## Git backup
 
+Git keeps **every version** of every GPO: settings, metadata and the `Backup-GPO` backup. Without Git, the data folder only holds the latest backup of each GPO, so after a bad change only the broken version is left.
+
+**Local only (no Git server needed):** install [Git for Windows](https://git-scm.com/download/win) on the server and set `Git.Enabled = $true` with an empty `Git.Remote`. The history then stays in `data\.git` on the server and nothing leaves it. Every GPO page of the report lists the older backups with the commands to restore them (see [Restore](#restore)). Make sure the server itself is backed up, or the history is only as safe as its disk.
+
+**With a Git server** (also a copy off the server):
+
 1. Create an **empty** private repository, e.g. `it/gpo-backup` in your Gitea.
 2. Choose how the script authenticates:
    - **HTTPS + token:** a dedicated user (e.g. `gpo-backup`) with write access to that repository only and an access token with the `write:repository` scope. Save the token in `C:\GpoBackup\secrets\gitea-token.txt`, set `Git.TokenFile` and `Git.TokenUser`.
@@ -178,13 +184,19 @@ Every GPO page of the report shows the command:
 Restore-GPO -Guid <GUID> -Path "C:\GpoBackup\data\gpos\<GUID>\backup"
 ```
 
-This restores settings and permissions (also of a deleted GPO), not links; those are in `links.json` and the report. For an older version, check out that revision from Git first:
+This restores settings and permissions (also of a deleted GPO), not links; those are in `links.json` and the report.
+
+**Older versions** (Git enabled, local or with a server): the GPO page lists every earlier backup under *Older versions*. Open one and run the three commands it shows on the server. They copy that version out of the Git history into `%TEMP%` and restore it; the data folder and its history stay untouched:
 
 ```powershell
-git -C C:\GpoBackup\data log --oneline -- gpos/<GUID>
-git -C C:\GpoBackup\data worktree add C:\Temp\gpo-old <commit>
-Restore-GPO -Guid <GUID> -Path "C:\Temp\gpo-old\gpos\<GUID>\backup"
+git -C "C:\GpoBackup\data" archive --format=zip -o "$env:TEMP\gpo-<commit>.zip" <commit> gpos/<GUID>/backup
+Expand-Archive "$env:TEMP\gpo-<commit>.zip" "$env:TEMP\gpo-<commit>" -Force
+Restore-GPO -Guid <GUID> -Path "$env:TEMP\gpo-<commit>\gpos\<GUID>\backup"
 ```
+
+The history of the GPO in the report shows which settings changed in which run, so you can see which version is the last good one.
+
+A new backup only replaces the previous one once `Backup-GPO` has worked. If it fails (for example because the GPO's files in SYSVOL are damaged), the previous backup is kept and the log shows a warning.
 
 To copy settings into another GPO or domain use `Import-GPO -BackupGpoName ... -TargetName ... -Path ...`.
 

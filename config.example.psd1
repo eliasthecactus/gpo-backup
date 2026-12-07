@@ -34,10 +34,12 @@
         DomainControllers = @()
     }
 
+    # Git keeps every version of every GPO (needs Git for Windows). Without it only the latest backup is kept.
     Git                   = @{
         Enabled     = $false
 
-        # Empty Remote = local Git history only (still gives you every revision).
+        # Empty Remote = local history only in <DataPath>\.git, no Git server needed.
+        # The report then lists older backups of each GPO with the commands to restore them.
         Remote      = 'https://gitea.example.local/it/gpo-backup.git'
         Branch      = 'main'
         AuthorName  = 'GPO Backup'

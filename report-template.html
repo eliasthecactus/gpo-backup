@@ -55,6 +55,9 @@
   label.check { display: flex; gap: 6px; align-items: center; color: var(--muted); }
   dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 5px 18px; margin: 0; }
   dl.kv dt { color: var(--muted); } dl.kv dd { margin: 0; word-break: break-word; }
+  details.version { border-top: 1px solid var(--line); padding: 6px 0; }
+  details.version summary { cursor: pointer; }
+  details.version pre { margin-top: 6px; }
   pre { white-space: pre-wrap; word-break: break-all; background: var(--chip); padding: 8px 10px; border-radius: 6px; margin: 4px 0; }
   .som { margin-bottom: 14px; }
   .som table { table-layout: fixed; }
@@ -309,7 +312,6 @@
     var sideNote = [];
     if (!g.deleted && !userOn && g.userVersionAd > 0) sideNote.push('User settings are disabled for this GPO and not applied.');
     if (!g.deleted && !compOn && g.computerVersionAd > 0) sideNote.push('Computer settings are disabled for this GPO and not applied.');
-    var restore = 'Restore-GPO -Guid ' + g.id + ' -Path "' + D.dataPath + '\\gpos\\' + g.id + '\\backup"';
     var actions = [];
     if (D.htmlSettingsReports) actions.push('<a href="gpos/' + esc(g.id) + '.html" target="_blank">Open full settings report</a>');
     return '<p><a href="#gpos">&larr; All GPOs</a></p>' +
@@ -336,8 +338,28 @@
       (settings.length > 8 ? '<div class="toolbar"><input type="search" data-f="sq" placeholder="Filter settings" value="' + esc(ui.sq) + '"></div>' : '') +
       '<div id="list"></div></div>' +
       '<div class="panel"><h2>Permissions and security filtering</h2>' + table(['Trustee', 'Type', 'Permission', 'Allow / Deny', 'Inherited'], perms, 'No permissions recorded.') + '</div>' +
-      (D.nativeBackup ? '<div class="panel"><h2>Restore</h2><div class="muted">Restores the last backup (settings and permissions, not links) on a machine with GPMC:</div><pre>' + esc(restore) + '</pre>' +
-        '<div class="note">Older versions are in the Git history of gpos/' + esc(g.id) + '/backup.</div></div>' : '');
+      (D.nativeBackup ? '<div class="panel"><h2>Restore</h2>' + restorePanel(g) + '</div>' : '');
+  }
+
+  function restorePanel(g) {
+    var current = 'Restore-GPO -Guid ' + g.id + ' -Path "' + D.dataPath + '\\gpos\\' + g.id + '\\backup"';
+    var html = '<div class="muted">Restores the latest backup (settings and permissions, not links). Run it on this server in Windows PowerShell:</div><pre>' + esc(current) + '</pre>';
+    var versions = (D.backupVersions && D.backupVersions[g.id]) || [];
+    if (!D.git || !D.git.enabled) {
+      return html + '<div class="note">Only the latest backup is kept. Turn on Git in config.psd1 to keep every version (a local repository is enough, <code>Remote</code> can stay empty).</div>';
+    }
+    if (versions.length < 2) {
+      return html + '<div class="note">Older backups of this GPO will be listed here once it changes (every version is kept in the Git history).</div>';
+    }
+    html += '<h3 style="margin:16px 0 6px">Older versions</h3><div class="muted" style="margin-bottom:6px">Every version stays in the Git history of the data folder. Open one to get the commands that restore it:</div>';
+    versions.slice(1).forEach(function (v) {
+      var zip = '$env:TEMP\\gpo-' + v.commit;
+      var cmd = 'git -C "' + D.dataPath + '" archive --format=zip -o "' + zip + '.zip" ' + v.commit + ' gpos/' + g.id + '/backup\n' +
+        'Expand-Archive "' + zip + '.zip" "' + zip + '" -Force\n' +
+        'Restore-GPO -Guid ' + g.id + ' -Path "' + zip + '\\gpos\\' + g.id + '\\backup"';
+      html += '<details class="version"><summary>' + fmt(v.date) + ' <span class="mono muted">' + esc(v.commit) + '</span> ' + esc(v.subject) + '</summary><pre>' + esc(cmd) + '</pre></details>';
+    });
+    return html;
   }
 
   function viewSettings() {

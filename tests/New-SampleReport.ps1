@@ -316,6 +316,26 @@ Invoke-Run '2026-12-07T06:00:00Z' 'CONTOSO\admin-jdoe' {
 
 # ---------------------------------------------------------------- report
 $current = @{}; foreach ($g in $state.gpos) { if (-not $g.deleted) { $current[$g.id] = $g } }
+
+# Backup versions as Get-GitBackupVersions would find them: one commit per run that changed the GPO itself.
+function Get-FakeCommit($text) {
+    $md5 = [Security.Cryptography.MD5]::Create()
+    return (-join ($md5.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) | Select-Object -First 4 | ForEach-Object { $_.ToString('x2') })).Substring(0, 7)
+}
+$backupVersions = @{}
+$baselineTime = '2026-11-09T06:00:00Z'
+foreach ($g in $state.gpos) {
+    $runs = @($activity | Where-Object { $_.gpoId -eq $g.id -and $_.type -notlike 'Link*' } | Group-Object { $_.time })
+    $list = @($runs | ForEach-Object {
+            $first = $_.Group[0]
+            $msg = New-CommitMessage -Events @($_.Group) -IsFirstRun $false -GpoCount 0
+            [ordered]@{ commit = (Get-FakeCommit "$($g.id)$($_.Name)"); date = $_.Name; subject = $msg.Split("`n")[0] }
+        })
+    if (@($activity | Where-Object { $_.gpoId -eq $g.id -and $_.type -eq 'GpoCreated' }).Count -eq 0) {
+        $list = @([ordered]@{ commit = (Get-FakeCommit "baseline"); date = $baselineTime; subject = "Initial GPO snapshot ($($state.gpos.Count) GPOs)" }) + $list
+    }
+    $backupVersions[$g.id] = @($list | Sort-Object { $_.date } -Descending)
+}
 $health = Get-HealthFindings -CurGpos $current -Soms $state.soms -Settings $sampleSettings
 $data = [ordered]@{
     generated           = '2026-12-07T06:00:00Z'
@@ -334,6 +354,7 @@ $data = [ordered]@{
     wmiFilters          = $state.wmi
     health              = $health
     settings            = $sampleSettings
+    backupVersions      = $backupVersions
     activity            = @($activity | Sort-Object { $_.time } -Descending)
 }
 New-HtmlReport -TemplatePath (Join-Path $root 'report-template.html') -OutputPath $OutputPath -Data $data

@@ -257,6 +257,38 @@ try {
     try { Send-GpoMail -MailCfg @{ PickupDirectory = $pickup; From = 'a@contoso.local'; To = @() } -Subject 's' -Html 'h' } catch { $noTo = $_.Exception.Message -like '*To is empty*' }
     Assert-True $noTo 'mail: missing recipients are an error'
 
+    Write-Host 'Native backup swap'
+    $script:FakeBackupFails = $false
+    $script:FakeBackupContent = 'v1'
+    function Backup-GPO {
+        # Stand-in for the GroupPolicy cmdlet: writes a {BackupId} folder like the real one.
+        param($Guid, $Path, $Comment, $Domain, $Server)
+        if ($script:FakeBackupFails) { throw 'The system cannot find the path specified (SYSVOL)' }
+        $dir = Join-Path $Path ('{' + [guid]::NewGuid().ToString().ToUpperInvariant() + '}')
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        Write-TextFile (Join-Path $dir 'gpreport.xml') $script:FakeBackupContent
+    }
+    function Read-FakeBackup($gpoDir) { [IO.File]::ReadAllText((Get-ChildItem -LiteralPath (Join-Path $gpoDir 'backup') -Recurse -Filter gpreport.xml)[0].FullName) }
+    $gpoDir = Join-Path $tmp 'swap\gpos\aaaa'
+    New-Item -ItemType Directory -Path $gpoDir | Out-Null
+    [void](Update-GpoBackup -Guid $a -GpoDir $gpoDir -Comment 't')
+    Assert-Equal (Read-FakeBackup $gpoDir) 'v1' 'backup: first backup written'
+    $script:FakeBackupContent = 'v2'
+    [void](Update-GpoBackup -Guid $a -GpoDir $gpoDir -Comment 't')
+    Assert-Equal (Read-FakeBackup $gpoDir) 'v2' 'backup: replaced after a successful backup'
+    Assert-Equal @(Get-ChildItem -LiteralPath (Join-Path $gpoDir 'backup') -Directory).Count 1 'backup: only the newest backup in the folder'
+    $script:FakeBackupFails = $true
+    $swapFailed = $false
+    try { [void](Update-GpoBackup -Guid $a -GpoDir $gpoDir -Comment 't') } catch { $swapFailed = $true }
+    Assert-True $swapFailed 'backup: failure is reported'
+    Assert-Equal (Read-FakeBackup $gpoDir) 'v2' 'backup: failed backup keeps the previous one'
+    Assert-Equal @(Get-ChildItem -LiteralPath $gpoDir -Directory | ForEach-Object { $_.Name }) -join ',' 'backup' 'backup: no temporary folders left'
+    Rename-Item -LiteralPath (Join-Path $gpoDir 'backup') -NewName 'backup.old'   # as if a run stopped between the two renames
+    $script:FakeBackupFails = $false; $script:FakeBackupContent = 'v3'
+    [void](Update-GpoBackup -Guid $a -GpoDir $gpoDir -Comment 't')
+    Assert-Equal (Read-FakeBackup $gpoDir) 'v3' 'backup: recovers from an interrupted run'
+    Remove-Item Function:\Backup-GPO
+
     $git = Get-Command git -ErrorAction SilentlyContinue
     if ($git) {
         Write-Host 'Git'
@@ -276,6 +308,33 @@ try {
         $log = & $git.Source --git-dir=$remote log --format=%s main
         Assert-Equal ($log -join ' / ') 'Drive mappings: Link disabled / Initial GPO snapshot (1 GPOs)' 'git: remote history'
         Assert-True (-not (Test-Path (Join-Path $tmp 'commit-message.txt'))) 'git: temporary message file removed'
+
+        Write-Host 'Git, local only (no remote)'
+        $script:DataPath = Join-Path $tmp 'local\data'
+        $localCfg = @{ Enabled = $true; Remote = ''; Branch = 'main'; GitExe = $git.Source }
+        $bk = Join-Path $script:DataPath "gpos/$a/backup/{11111111-0000-0000-0000-000000000001}"
+        Write-TextFile (Join-Path $bk 'gpreport.xml') 'version 1'
+        $l1 = Publish-GitRepository -GitCfg $localCfg -Message 'Initial GPO snapshot (1 GPOs)' -WorkPath $tmp
+        Write-TextFile (Join-Path $script:DataPath 'links.json') '{"only":"links"}'
+        $l2 = Publish-GitRepository -GitCfg $localCfg -Message 'Links changed' -WorkPath $tmp
+        Remove-Item -LiteralPath (Split-Path -Parent $bk) -Recurse -Force
+        $bk2 = Join-Path $script:DataPath "gpos/$a/backup/{11111111-0000-0000-0000-000000000002}"
+        Write-TextFile (Join-Path $bk2 'gpreport.xml') 'version 2 (broken)'
+        $l3 = Publish-GitRepository -GitCfg $localCfg -Message 'Edge: Settings changed' -WorkPath $tmp
+        Assert-True ($l1.committed -and $l3.committed -and $null -eq $l1.pushed) 'local git: commits without a remote, no push'
+        Assert-Equal (Invoke-Git remote).Output '' 'local git: no remote configured'
+        $versions = Get-GitBackupVersions
+        Assert-Equal $versions[$a].Count 2 'local git: two backup versions (links-only commit not counted)'
+        Assert-Equal $versions[$a][0].commit $l3.commit 'local git: newest version first'
+        Assert-Equal $versions[$a][1].commit $l1.commit 'local git: older version is the first commit'
+        Assert-Equal $versions[$a][1].subject 'Initial GPO snapshot (1 GPOs)' 'local git: version subject'
+        # The commands the report shows for an older version
+        $zip = Join-Path $tmp "gpo-$($l1.commit)"
+        & $git.Source -C $script:DataPath archive --format=zip -o "$zip.zip" $l1.commit "gpos/$a/backup"
+        Expand-Archive "$zip.zip" $zip -Force
+        $restored = Get-ChildItem -LiteralPath (Join-Path $zip "gpos/$a/backup") -Recurse -Filter gpreport.xml
+        Assert-Equal ([IO.File]::ReadAllText($restored[0].FullName)) 'version 1' 'local git: older backup can be extracted'
+        Assert-Equal (& $git.Source -C $script:DataPath status --porcelain) $null 'local git: extracting leaves the repository untouched'
     }
     else { Write-Host '  skip  git not installed' }
 }

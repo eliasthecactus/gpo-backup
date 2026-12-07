@@ -40,7 +40,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:ScriptVersion = '1.2.0'
+$script:ScriptVersion = '1.3.0'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $script:LogFile = $null
 $script:WarningCount = 0
@@ -807,12 +807,14 @@ function Add-SettingChanges {
 
 function New-ActivityEntry {
     param(
-        [string]$Type, [string]$Detail, [string]$Time,
+        [string]$Type, [string]$Detail, $Time,
         [string]$GpoId = $null, [string]$GpoName = $null,
         [string]$Target = $null, [string]$TargetDn = $null
     )
+    # PowerShell 7 turns ISO dates from JSON into DateTime objects; always store ISO text.
+    if ($Time -is [datetime]) { $Time = $Time.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
     [ordered]@{
-        time     = $Time
+        time     = [string]$Time
         type     = $Type
         gpoId    = $GpoId
         gpoName  = $GpoName
@@ -1260,6 +1262,64 @@ function Publish-GitRepository {
 
 #endregion
 
+#region Backup ----------------------------------------------------------------
+
+function Update-GpoBackup {
+    # Writes a new Backup-GPO backup to backup.new and only replaces the old backup when that worked.
+    # A failed backup (e.g. damaged SYSVOL files) keeps the previous one. Returns $true on success.
+    param($Guid, [string]$GpoDir, [string]$Comment, [hashtable]$GpParams = @{})
+    $backupDir = Join-Path $GpoDir 'backup'
+    $newDir = Join-Path $GpoDir 'backup.new'
+    $oldDir = Join-Path $GpoDir 'backup.old'
+    foreach ($d in $newDir, $oldDir) {
+        if (Test-Path -LiteralPath $d) {
+            # Left over from an interrupted run: if backup itself is missing, the old copy is the best we have.
+            if ($d -eq $oldDir -and -not (Test-Path -LiteralPath $backupDir)) { Rename-Item -LiteralPath $oldDir -NewName 'backup' }
+            else { Remove-Item -LiteralPath $d -Recurse -Force }
+        }
+    }
+    try {
+        New-Item -ItemType Directory -Path $newDir -Force | Out-Null
+        Backup-GPO -Guid $Guid -Path $newDir -Comment $Comment @GpParams | Out-Null
+        if (@(Get-ChildItem -LiteralPath $newDir -Directory).Count -eq 0) { throw 'Backup-GPO wrote no backup' }
+    }
+    catch {
+        Remove-Item -LiteralPath $newDir -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+    }
+    if (Test-Path -LiteralPath $backupDir) { Rename-Item -LiteralPath $backupDir -NewName 'backup.old' }
+    Rename-Item -LiteralPath $newDir -NewName 'backup'
+    if (Test-Path -LiteralPath $oldDir) { Remove-Item -LiteralPath $oldDir -Recurse -Force }
+    return $true
+}
+
+function Get-GitBackupVersions {
+    # Every commit that changed a GPO's backup folder, newest first: id -> list of { commit, date, subject }.
+    param([int]$MaxCommits = 2000, [int]$MaxPerGpo = 25)
+    $result = @{}
+    $log = Invoke-Git log -n $MaxCommits --format=@@%h%x09%cI%x09%s --name-only -- gpos
+    if ($log.Code -ne 0) { return $result }
+    $commit = $null
+    $seen = @{}
+    foreach ($line in ($log.Output -split "`n")) {
+        if ($line.StartsWith('@@')) {
+            $parts = $line.Substring(2).Split("`t", 3)
+            $commit = [ordered]@{ commit = $parts[0]; date = $(if ($parts.Count -gt 1) { $parts[1] }); subject = $(if ($parts.Count -gt 2) { $parts[2] } else { '' }) }
+            $seen = @{}
+            continue
+        }
+        if ($null -eq $commit -or $line -notmatch '^gpos/([0-9a-f-]{36})/backup/') { continue }
+        $id = $Matches[1]
+        if ($seen.ContainsKey($id)) { continue }
+        $seen[$id] = $true
+        if (-not $result.ContainsKey($id)) { $result[$id] = New-Object System.Collections.Generic.List[object] }
+        if ($result[$id].Count -lt $MaxPerGpo) { $result[$id].Add($commit) }
+    }
+    return $result
+}
+
+#endregion
+
 #region Mail ------------------------------------------------------------------
 
 function ConvertTo-HtmlText {
@@ -1673,12 +1733,13 @@ function Invoke-GpoBackup {
             $hasBackup = (Test-Path -LiteralPath $backupDir) -and @(Get-ChildItem -LiteralPath $backupDir -Directory).Count -gt 0
             if ($changed -or -not $hasBackup) {
                 try {
-                    if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force }
-                    New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
-                    Backup-GPO -Guid $g.Id -Path $backupDir -Comment "GpoBackup $runIso" @gpParams | Out-Null
+                    [void](Update-GpoBackup -Guid $g.Id -GpoDir $gpoDir -Comment "GpoBackup $runIso" -GpParams $gpParams)
                     $backedUp++
                 }
-                catch { Write-Log "Backup-GPO of '$($g.DisplayName)' failed: $($_.Exception.Message)" 'WARN' }
+                catch {
+                    $kept = if ($hasBackup) { 'the previous backup is kept' } else { 'no backup yet' }
+                    Write-Log "Backup-GPO of '$($g.DisplayName)' failed, $($kept): $($_.Exception.Message)" 'WARN'
+                }
             }
         }
     }
@@ -1742,16 +1803,19 @@ function Invoke-GpoBackup {
     Write-JsonFile -Path (Join-Path $script:DataPath 'wmi-filters.json') -Object $wmiFilters
     Write-JsonFile -Path (Join-Path $script:DataPath 'activity.json') -Object $allActivity
     Write-TextFile -Path (Join-Path $script:DataPath '.gitattributes') -Text "* -text`n"
-    Write-TextFile -Path (Join-Path $script:DataPath '.gitignore') -Text "secrets/`n*.token`n*.key`nid_*`n"
+    Write-TextFile -Path (Join-Path $script:DataPath '.gitignore') -Text "secrets/`n*.token`n*.key`nid_*`nbackup.new/`nbackup.old/`n"
     Write-TextFile -Path (Join-Path $script:DataPath 'README.md') -Text (New-RepoReadme -Gpos $allGpos -Activity $allActivity -DomainDns $domainDns -RunIso $runIso)
 
     # --- Git
     $gitStatus = [ordered]@{ enabled = $false }
+    $backupVersions = @{}
     if ($gitEnabled) {
         try {
             $message = New-CommitMessage -Events $newEvents -IsFirstRun $isFirstRun -GpoCount $current.Count
             $gitStatus = Publish-GitRepository -GitCfg $gitCfg -Message $message -WorkPath $basePath
-            Write-Log ("Git: commit {0}, new commit: {1}, pushed: {2}" -f $gitStatus.commit, $gitStatus.committed, $gitStatus.pushed)
+            $pushed = if (-not $gitStatus.remote) { 'no remote, local history only' } else { $gitStatus.pushed }
+            Write-Log ("Git: commit {0}, new commit: {1}, pushed: {2}" -f $gitStatus.commit, $gitStatus.committed, $pushed)
+            if ($nativeBackup -and $gitStatus.commit) { $backupVersions = Get-GitBackupVersions }
         }
         catch {
             Write-Log "Git step failed: $($_.Exception.Message)" 'WARN'
@@ -1777,6 +1841,7 @@ function Invoke-GpoBackup {
         wmiFilters          = $wmiFilters
         health              = $health
         settings            = $settingsById
+        backupVersions      = $backupVersions
         activity            = @($allActivity | Select-Object -First 5000)
     }
     New-HtmlReport -TemplatePath $templatePath -OutputPath (Join-Path $reportPath 'index.html') -Data $reportData
