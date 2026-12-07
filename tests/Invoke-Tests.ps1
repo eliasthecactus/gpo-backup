@@ -322,6 +322,17 @@ try {
         Write-TextFile (Join-Path $bk2 'gpreport.xml') 'version 2 (broken)'
         $l3 = Publish-GitRepository -GitCfg $localCfg -Message 'Edge: Settings changed' -WorkPath $tmp
         Assert-True ($l1.committed -and $l3.committed -and $null -eq $l1.pushed) 'local git: commits without a remote, no push'
+        # Data folder created by another account (manual run as admin, task as SYSTEM): Git must still work.
+        $env:GIT_TEST_ASSUME_DIFFERENT_OWNER = '1'
+        try {
+            $plain = & $git.Source -C $script:DataPath config core.autocrlf false 2>&1
+            $foreign = $LASTEXITCODE
+            Write-TextFile (Join-Path $script:DataPath 'owner.txt') 'x'
+            $l4 = Publish-GitRepository -GitCfg $localCfg -Message 'Owner test' -WorkPath $tmp
+        }
+        finally { Remove-Item Env:\GIT_TEST_ASSUME_DIFFERENT_OWNER }
+        if ($foreign -ne 0) { Assert-True $l4.committed "local git: works in a folder owned by another account (plain git: $plain)" }
+        else { Write-Host '  skip  this git does not simulate another owner' }
         Assert-Equal (Invoke-Git remote).Output '' 'local git: no remote configured'
         $versions = Get-GitBackupVersions
         Assert-Equal $versions[$a].Count 2 'local git: two backup versions (links-only commit not counted)'

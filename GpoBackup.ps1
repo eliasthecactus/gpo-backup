@@ -40,7 +40,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:ScriptVersion = '1.3.0'
+$script:ScriptVersion = '1.3.1'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $script:LogFile = $null
 $script:WarningCount = 0
@@ -1150,7 +1150,12 @@ function New-HtmlReport {
 
 function Invoke-Git {
     # Simple function on purpose: everything after the name lands in $args, including -c / -F.
-    $gitArgs = @('-C', $script:DataPath) + $args
+    # Trust the data folder even when another account created it (e.g. a manual run as admin, then the task
+    # as SYSTEM or gMSA). Otherwise Git stops with "dubious ownership" / "not in a git directory".
+    # Only for this call and only this folder; nothing is written to any Git config.
+    $trusted = ($script:DataPath.TrimEnd('\', '/') -replace '\\', '/')
+    if ($trusted.StartsWith('//')) { $trusted = '%(prefix)/' + $trusted }   # UNC path
+    $gitArgs = @('-C', $script:DataPath, '-c', "safe.directory=$trusted") + $args
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
