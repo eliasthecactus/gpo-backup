@@ -55,6 +55,29 @@
         GitExe      = ''
     }
 
+    # Mail the changes of a run (nothing is sent when nothing changed, and not on the first run).
+    # Test the settings with: .\GpoBackup.ps1 -TestMail
+    Mail                  = @{
+        Enabled       = $false
+        SmtpServer    = 'smtp.example.local'
+        Port          = 25
+        # STARTTLS (usually port 587). Implicit TLS on port 465 is not supported.
+        UseSsl        = $false
+        From          = 'GPO Backup <gpo-backup@example.local>'
+        To            = @('it-admins@example.local')
+        SubjectPrefix = '[GPO]'
+
+        # Optional SMTP login. Empty UserName = no authentication (internal relay).
+        UserName      = ''
+        PasswordFile  = 'C:\GpoBackup\secrets\smtp-password.txt'
+
+        # Optional link in the mail, e.g. the report on a share: 'file://fileserver/it$/gpo-report/index.html'
+        ReportUrl     = ''
+
+        # Also send a mail when a run fails.
+        OnFailure     = $true
+    }
+
     # Used by Install-GpoBackupTask.ps1.
     # IntervalHours: 1-23 = repeat every n hours, 24/48/... = every n days at StartTime.
     Schedule              = @{

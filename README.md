@@ -26,6 +26,7 @@ Every run (e.g. every 4 hours) the script:
 - **commits and pushes** everything to a Git repository (Gitea, GitHub, GitLab, ...) so every revision is kept, with readable commit messages like
   `Drive Mappings: Link at contoso.local/Users/Finance disabled (by CONTOSO\luca.rossi)`
 - **builds an HTML report** (`report\index.html`): a single file that works offline
+- **mails the changes** to one or more people (optional, through your SMTP server), and tells them when a run fails
 
 | GPO page: history with changed settings, all settings, links, permissions | Search all settings of all GPOs |
 |---|---|
@@ -48,11 +49,11 @@ GpoBackup **never writes to Active Directory, SYSVOL or any GPO**. It only reads
 - `Get-GPO`, `Get-GPPermission`, `Get-GPOReport`, `Backup-GPO` (reads the GPO, writes the copy to the local backup folder)
 - `Get-WinEvent` on the Security log (only if auditing is enabled in the config)
 
-It writes only to its own folders (`data`, `report`, `logs`, `state.json`) and pushes to the Git remote you configure. Restoring is always a manual step: the report shows the `Restore-GPO` command, the script never runs it.
+It writes only to its own folders (`data`, `report`, `logs`, `state.json`) and pushes to the Git remote and sends mail to the SMTP server you configure. Restoring is always a manual step: the report shows the `Restore-GPO` command, the script never runs it.
 
 ## Requirements
 
-- Windows Server 2016 or newer with Windows PowerShell 5.1 (PowerShell 7 works too)
+- Windows Server 2016 or newer with Windows PowerShell 5.1 (started from PowerShell 7, the script restarts itself in 5.1, because the GroupPolicy module does not work fully in 7)
 - The GroupPolicy module: present on every DC; on a member server install RSAT *Group Policy Management Tools*
 - For the Git backup: [Git for Windows](https://git-scm.com/download/win) 2.31 or newer
 
@@ -93,6 +94,13 @@ Everything lives in [`config.psd1`](config.example.psd1):
 | `Git.Remote`, `Git.Branch` | | Repository URL (HTTPS or SSH) and branch; empty remote = local history only |
 | `Git.TokenFile`, `Git.TokenUser` | | HTTPS: file with an access token and the user it belongs to |
 | `Git.SshKeyFile` | | SSH: private key of a deploy key with write access |
+| `Mail.Enabled` | `$false` | Mail the changes of each run |
+| `Mail.SmtpServer`, `Mail.Port`, `Mail.UseSsl` | `25`, `$false` | SMTP server; `UseSsl` = STARTTLS (usually port 587) |
+| `Mail.From`, `Mail.To` | | Sender and one or more recipients: `@('a@contoso.local', 'b@contoso.local')` |
+| `Mail.UserName`, `Mail.PasswordFile` | | Optional SMTP login; empty user = no authentication (internal relay) |
+| `Mail.SubjectPrefix` | `[GPO]` | Start of every subject, handy for mail rules |
+| `Mail.ReportUrl` | | Optional link to the report in the mail |
+| `Mail.OnFailure` | `$true` | Also mail when a run fails |
 | `Schedule.IntervalHours` | `4` | 1 to 23 = every n hours, 24 / 48 / ... = every n days |
 | `Schedule.StartTime` | `06:00` | First run of the day |
 
@@ -121,6 +129,20 @@ data\
 ```
 
 Deleted GPOs keep their folder and last backup and are marked `"deleted": true`.
+
+## Mail
+
+Set `Mail.Enabled = $true`, the SMTP server, `From` and the recipients in `config.psd1`, then check it with:
+
+```powershell
+.\GpoBackup.ps1 -TestMail
+```
+
+After that, every run that finds changes sends one mail with all of them: what changed, the old and new value of every setting, and who did it (if auditing is on). Runs without changes send nothing, and neither does the first run. If a run fails, the recipients get a short mail with the error (turn off with `OnFailure = $false`).
+
+![Change mail](docs/images/mail.png)
+
+Most internal SMTP relays accept mail from servers in the network without a login. If yours needs one, set `UserName` and put the password in the file `PasswordFile` points to (in `secrets\`, which `Install-GpoBackupTask.ps1` locks down). The mail is sent from the server the task runs on, so that server must be allowed to relay.
 
 ## How settings are shown
 
@@ -179,7 +201,7 @@ A gMSA without admin rights can only read GPOs, so it could not change them even
 ## Development
 
 ```powershell
-pwsh ./tests/Invoke-Tests.ps1        # parsing, settings, change detection, health checks, report, Git (no domain needed)
+pwsh ./tests/Invoke-Tests.ps1        # parsing, settings, change detection, health checks, report, mail, Git (no domain needed)
 pwsh ./tests/New-SampleReport.ps1    # rebuilds the example report in docs/index.html
 ```
 
@@ -191,6 +213,7 @@ The parts that need a domain (LDAP, the GroupPolicy cmdlets, the event log) are 
 
 - The task history shows the result: `0` = success (warnings are in the log), `1` = failed (see the log).
 - All versions 0 ("Empty GPO") and empty trustees: the script ran in PowerShell 7, where the GroupPolicy module only works through a compatibility session that loses nested data. Since v1.1.2 the script restarts itself in Windows PowerShell 5.1. After such a run, delete `data`, `report` and `state.json` and run it again.
+- `Mail could not be sent`: run `.\GpoBackup.ps1 -TestMail` to see the SMTP error. Common causes: the server is not allowed to relay, wrong port, or `UseSsl` on a server without STARTTLS.
 - `git push failed`: check the token or deploy key and that the repository was created empty. Commits stay local until the push works.
 - The first run takes a while: every GPO gets a settings report, an HTML report and a native backup (a few seconds each, so roughly 5 to 15 minutes for 100 GPOs). The log shows `(n/total)` per GPO. Later runs only process GPOs that changed and take seconds. Set `NativeBackup = $false` or `HtmlSettingsReports = $false` to make it faster.
 

@@ -220,6 +220,43 @@ try {
     $readme = New-RepoReadme -Gpos @($cur.Values) -Activity $events -DomainDns 'contoso.local' -RunIso '2026-12-07T06:00:00Z'
     Assert-True ($readme.Contains('| [Drive mappings](gpos/bbbbbbbb-0000-0000-0000-000000000002/gpo.json)')) 'repo README lists GPOs'
 
+    Write-Host 'Mail'
+    Assert-Equal (Format-EventType 'SettingsChanged') 'Settings changed' 'mail: event type label'
+    Assert-Equal (Format-EventType 'GpoCreated') 'GPO created' 'mail: GPO label'
+    Assert-Equal (Format-EventType 'WmiFilterDeleted') 'WMI filter deleted' 'mail: WMI label'
+    $mailEvent = New-ActivityEntry 'SettingsChanged' 'Settings changed: computer settings v4 -> v6. 2 settings' '2026-12-07T06:00:00Z' $a 'Edge <Baseline>'
+    $mailEvent.changes = @(
+        [ordered]@{ change = 'modified'; side = 'Computer'; area = 'Administrative Templates'; name = 'Allow <script> & co'; old = 'Disabled'; new = 'Enabled' },
+        [ordered]@{ change = 'added'; side = 'User'; area = 'Preferences'; name = 'Drive H:'; old = $null; new = '\\fs01\home' })
+    $mailEvent.by = @('CONTOSO\jdoe')
+    $mail = New-MailContent -Events @($mailEvent) -DomainDns 'contoso.local' -RunIso '2026-12-07T06:00:00Z' -ComputerName 'MGMT01' -ReportUrl 'file://fs01/it$/gpo/index.html' -SubjectPrefix '[GPO]'
+    Assert-Equal $mail.subject '[GPO] Edge <Baseline>: Settings changed: computer settings v4 -> v6, 2 settings (by CONTOSO\jdoe)' 'mail: subject from the change'
+    Assert-True ($mail.html.Contains('Allow &lt;script&gt; &amp; co') -and -not $mail.html.Contains('<script>')) 'mail: setting names are escaped'
+    Assert-True ($mail.html.Contains('Edge &lt;Baseline&gt;')) 'mail: GPO name is escaped'
+    Assert-True ($mail.html.Contains('by CONTOSO\jdoe')) 'mail: shows who'
+    Assert-True ($mail.html.Contains('href="file://fs01/it$/gpo/index.html"')) 'mail: report link'
+    Assert-True ($mail.html.Contains('Settings changed: computer settings v4 -&gt; v6</div>')) 'mail: detail cut before the setting list'
+    $many = @(1..3 | ForEach-Object { New-ActivityEntry 'LinkAdded' 'Linked' '2026-12-07T06:00:00Z' $b "GPO $_" })
+    Assert-Equal (New-MailContent -Events $many -DomainDns 'contoso.local' -RunIso '2026-12-07T06:00:00Z' -ComputerName 'MGMT01' -SubjectPrefix '[GPO]').subject '[GPO] 3 changes (GPO 1, GPO 2, GPO 3)' 'mail: summary subject'
+
+    $pickup = Join-Path $tmp 'mail'
+    New-Item -ItemType Directory -Path $pickup | Out-Null
+    $mailCfg = @{ Enabled = $true; PickupDirectory = $pickup; From = 'GPO Backup <gpo-backup@contoso.local>'; To = @('a@contoso.local', 'b@contoso.local') }
+    Send-GpoMail -MailCfg $mailCfg -Subject $mail.subject -Html $mail.html
+    $eml = @(Get-ChildItem -LiteralPath $pickup -Filter *.eml)
+    Assert-Equal $eml.Count 1 'mail: message written'
+    $raw = [IO.File]::ReadAllText($eml[0].FullName)
+    Assert-True ($raw -match '(?m)^To: a@contoso\.local, b@contoso\.local') 'mail: two recipients'
+    Assert-True ($raw -match '(?m)^Content-Type: text/html') 'mail: HTML body'
+    Send-FailureMail -MailCfg $mailCfg -ErrorText 'LDAP server unavailable'
+    Assert-Equal @(Get-ChildItem -LiteralPath $pickup -Filter *.eml).Count 2 'mail: failure mail written'
+    $mailCfg.OnFailure = $false
+    Send-FailureMail -MailCfg $mailCfg -ErrorText 'x'
+    Assert-Equal @(Get-ChildItem -LiteralPath $pickup -Filter *.eml).Count 2 'mail: OnFailure = $false sends nothing'
+    $noTo = $false
+    try { Send-GpoMail -MailCfg @{ PickupDirectory = $pickup; From = 'a@contoso.local'; To = @() } -Subject 's' -Html 'h' } catch { $noTo = $_.Exception.Message -like '*To is empty*' }
+    Assert-True $noTo 'mail: missing recipients are an error'
+
     $git = Get-Command git -ErrorAction SilentlyContinue
     if ($git) {
         Write-Host 'Git'

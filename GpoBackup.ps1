@@ -16,25 +16,31 @@
          every GPO that changed,
       4. optionally looks up who made the changes (Security event 5136 on the DCs),
       5. optionally commits and pushes the data folder to a Git remote (e.g. Gitea),
-      6. builds report\index.html.
+      6. builds report\index.html,
+      7. optionally mails the changes to one or more recipients.
 
     All settings live in config.psd1 next to this script.
 
 .PARAMETER ConfigPath
     Path to the configuration file. Default: config.psd1 next to the script.
 
+.PARAMETER TestMail
+    Only sends a test mail with the Mail settings of the config file, then exits.
+
 .EXAMPLE
     .\GpoBackup.ps1
     .\GpoBackup.ps1 -ConfigPath D:\GpoBackup\config.psd1
+    .\GpoBackup.ps1 -TestMail
 #>
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$ConfigPath = (Join-Path $PSScriptRoot 'config.psd1')
+    [string]$ConfigPath = (Join-Path $PSScriptRoot 'config.psd1'),
+    [switch]$TestMail
 )
 
 $ErrorActionPreference = 'Stop'
-$script:ScriptVersion = '1.1.2'
+$script:ScriptVersion = '1.2.0'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $script:LogFile = $null
 $script:WarningCount = 0
@@ -1254,6 +1260,191 @@ function Publish-GitRepository {
 
 #endregion
 
+#region Mail ------------------------------------------------------------------
+
+function ConvertTo-HtmlText {
+    param($Text)
+    return [System.Net.WebUtility]::HtmlEncode([string]$Text)
+}
+
+function Format-EventType {
+    # SettingsChanged -> Settings changed, GpoCreated -> GPO created
+    param([string]$Type)
+    $words = @(($Type -creplace '([a-z])([A-Z])', '$1 $2') -split ' ')
+    for ($i = 1; $i -lt $words.Count; $i++) { $words[$i] = $words[$i].ToLowerInvariant() }
+    $t = ($words -join ' ') -replace '^Gpo\b', 'GPO' -replace '^Wmi\b', 'WMI' -replace '\bwmi\b', 'WMI'
+    return $t
+}
+
+function New-MailContent {
+    # Builds subject and HTML body of the change mail. Returns @{ subject; html }.
+    param(
+        $Events, [string]$DomainDns, [string]$RunIso, [string]$ComputerName,
+        [string]$ReportUrl = '', [string]$SubjectPrefix = '[GPO]'
+    )
+    $list = Get-Items $Events
+    $first = (New-CommitMessage -Events $list -IsFirstRun $false -GpoCount 0).Split("`n")[0]
+    $first = $first -replace '^GPO backup: ', ''
+    $subject = (Limit-Text ("$SubjectPrefix $first").Trim() 250)
+
+    $runLocal = ''
+    if ($RunIso) {
+        $runLocal = [datetime]::Parse($RunIso, [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime().ToString('yyyy-MM-dd HH:mm')
+    }
+    $muted = 'color:#57606a'
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('<!DOCTYPE html><html><body style="margin:0;padding:16px;background:#ffffff">')
+    [void]$sb.Append('<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;line-height:1.45;color:#1f2328;max-width:900px">')
+    $title = if ($list.Count -eq 1) { '1 GPO change' } else { "$($list.Count) GPO changes" }
+    if ($DomainDns) { $title += " in $DomainDns" }
+    [void]$sb.Append("<h2 style=`"margin:0 0 2px;font-size:18px`">$(ConvertTo-HtmlText $title)</h2>")
+    [void]$sb.Append("<p style=`"margin:0 0 16px;$muted`">Detected $(ConvertTo-HtmlText $runLocal) on $(ConvertTo-HtmlText $ComputerName)</p>")
+
+    foreach ($e in @($list | Select-Object -First 100)) {
+        $color = switch -Regex ($e.type) {
+            'Deleted|Removed' { '#cf222e'; break }
+            'Created|Added|Restored' { '#1a7f37'; break }
+            default { '#0969da' }
+        }
+        $name = if ($e.gpoName) { $e.gpoName } else { $e.target }
+        $detail = "$($e.detail)"
+        $changes = Get-Items $e.changes
+        if ($changes.Count) {
+            $i = $detail.IndexOf('. ')
+            if ($i -gt 0) { $detail = $detail.Substring(0, $i) }
+        }
+        [void]$sb.Append('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #d0d7de;border-radius:6px;margin:0 0 12px;border-collapse:separate"><tr><td style="padding:10px 14px">')
+        [void]$sb.Append("<span style=`"display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;color:#ffffff;background:$color`">$(ConvertTo-HtmlText (Format-EventType $e.type))</span> ")
+        [void]$sb.Append("<b>$(ConvertTo-HtmlText $name)</b>")
+        if ($e.gpoName -and $e.target -and $e.target -ne $e.gpoName) {
+            [void]$sb.Append(" <span style=`"$muted`">on $(ConvertTo-HtmlText $e.target)</span>")
+        }
+        [void]$sb.Append("<div style=`"margin-top:4px`">$(ConvertTo-HtmlText $detail)</div>")
+        $by = Get-Items $e.by
+        if ($by.Count) { [void]$sb.Append("<div style=`"font-size:12px;$muted`">by $(ConvertTo-HtmlText ($by -join ', '))</div>") }
+        if ($changes.Count) {
+            [void]$sb.Append('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:8px;border-collapse:collapse;font-size:13px">')
+            foreach ($c in @($changes | Select-Object -First 25)) {
+                $mark, $markColor = switch ($c.change) {
+                    'added' { '+', '#1a7f37' }
+                    'removed' { '&minus;', '#cf222e' }
+                    default { '~', '#9a6700' }
+                }
+                $old = "<span style=`"color:#cf222e;text-decoration:line-through`">$(ConvertTo-HtmlText (Limit-Text $c.old 300))</span>"
+                $new = "<span style=`"color:#1a7f37`">$(ConvertTo-HtmlText (Limit-Text $c.new 300))</span>"
+                $value = switch ($c.change) {
+                    'added' { $new }
+                    'removed' { $old }
+                    default { "$old &rarr; $new" }
+                }
+                [void]$sb.Append('<tr><td style="border-top:1px solid #eaeef2;padding:4px 8px 4px 0;width:14px;vertical-align:top;font-weight:bold;color:' + $markColor + '">' + $mark + '</td>')
+                [void]$sb.Append("<td style=`"border-top:1px solid #eaeef2;padding:4px 0`"><span style=`"$muted`">$(ConvertTo-HtmlText "$($c.side) > $($c.area) >")</span> $(ConvertTo-HtmlText $c.name)<br>$value</td></tr>")
+            }
+            if ($changes.Count -gt 25) {
+                [void]$sb.Append("<tr><td></td><td style=`"border-top:1px solid #eaeef2;padding:4px 0;$muted`">... and $($changes.Count - 25) more settings (see the report)</td></tr>")
+            }
+            [void]$sb.Append('</table>')
+        }
+        [void]$sb.Append('</td></tr></table>')
+    }
+    if ($list.Count -gt 100) {
+        [void]$sb.Append("<p style=`"$muted`">... and $($list.Count - 100) more changes (see the report)</p>")
+    }
+    if ($ReportUrl) {
+        $u = ConvertTo-HtmlText $ReportUrl
+        [void]$sb.Append("<p style=`"margin:16px 0 4px`"><a href=`"$u`" style=`"color:#0969da`">Open the report</a></p>")
+    }
+    [void]$sb.Append("<p style=`"margin:12px 0 0;font-size:12px;$muted`">Sent by GpoBackup $script:ScriptVersion on $(ConvertTo-HtmlText $ComputerName)</p>")
+    [void]$sb.Append('</div></body></html>')
+    return @{ subject = $subject; html = $sb.ToString() }
+}
+
+function Send-GpoMail {
+    # Sends an HTML mail with the settings of the Mail section in config.psd1.
+    param($MailCfg, [string]$Subject, [string]$Html)
+    $smtpServer = Get-Setting $MailCfg 'SmtpServer' ''
+    $pickup = Get-Setting $MailCfg 'PickupDirectory' ''   # tests only: write .eml files instead of sending
+    $from = Get-Setting $MailCfg 'From' ''
+    $to = @((Get-Items (Get-Setting $MailCfg 'To' @())) | ForEach-Object { "$_" -split '[;,]' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (-not $from) { throw 'Mail: From is not set' }
+    if ($to.Count -eq 0) { throw 'Mail: To is empty' }
+    if (-not $smtpServer -and -not $pickup) { throw 'Mail: SmtpServer is not set' }
+
+    $msg = New-Object System.Net.Mail.MailMessage
+    $client = $null
+    try {
+        $msg.From = New-Object System.Net.Mail.MailAddress($from)
+        foreach ($r in $to) { $msg.To.Add((New-Object System.Net.Mail.MailAddress($r))) }
+        $msg.Subject = $Subject
+        $msg.SubjectEncoding = [Text.Encoding]::UTF8
+        $msg.Body = $Html
+        $msg.BodyEncoding = [Text.Encoding]::UTF8
+        $msg.IsBodyHtml = $true
+
+        if ($pickup) {
+            $client = New-Object System.Net.Mail.SmtpClient('localhost')
+            $client.DeliveryMethod = [System.Net.Mail.SmtpDeliveryMethod]::SpecifiedPickupDirectory
+            $client.PickupDirectoryLocation = $pickup
+        }
+        else {
+            $client = New-Object System.Net.Mail.SmtpClient($smtpServer, [int](Get-Setting $MailCfg 'Port' 25))
+            $client.Timeout = 60000
+            if ([bool](Get-Setting $MailCfg 'UseSsl' $false)) {
+                $client.EnableSsl = $true
+                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            }
+            $user = Get-Setting $MailCfg 'UserName' ''
+            if ($user) {
+                $pwFile = Get-Setting $MailCfg 'PasswordFile' ''
+                if (-not $pwFile -or -not (Test-Path -LiteralPath $pwFile)) { throw "Mail: PasswordFile not found: $pwFile" }
+                $pw = ([IO.File]::ReadAllText($pwFile)).Trim()
+                $client.Credentials = New-Object System.Net.NetworkCredential($user, $pw)
+            }
+            else { $client.UseDefaultCredentials = $false }
+        }
+        $client.Send($msg)
+    }
+    finally {
+        $msg.Dispose()
+        if ($client -and $client -is [IDisposable]) { $client.Dispose() }
+    }
+}
+
+function Send-FailureMail {
+    # Best effort: tells the recipients that a run failed. Never throws.
+    param($MailCfg, [string]$ErrorText)
+    try {
+        if (-not $MailCfg -or -not [bool](Get-Setting $MailCfg 'Enabled' $false)) { return }
+        if (-not [bool](Get-Setting $MailCfg 'OnFailure' $true)) { return }
+        $prefix = Get-Setting $MailCfg 'SubjectPrefix' '[GPO]'
+        $html = '<!DOCTYPE html><html><body style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1f2328">' +
+        "<h2 style=`"margin:0 0 8px;font-size:18px;color:#cf222e`">GPO backup failed on $(ConvertTo-HtmlText $env:COMPUTERNAME)</h2>" +
+        "<p style=`"margin:0 0 8px`">$(ConvertTo-HtmlText $ErrorText)</p>" +
+        "<p style=`"margin:0;font-size:12px;color:#57606a`">Log: $(ConvertTo-HtmlText $script:LogFile)<br>GpoBackup $script:ScriptVersion</p></body></html>"
+        Send-GpoMail -MailCfg $MailCfg -Subject "$prefix Backup failed on $env:COMPUTERNAME" -Html $html
+        Write-Log 'Failure mail sent'
+    }
+    catch { Write-Log "Failure mail could not be sent: $($_.Exception.Message)" 'WARN' }
+}
+
+function Send-TestMail {
+    param([string]$ConfigPath)
+    if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "Config file not found: $ConfigPath" }
+    $config = Import-PowerShellDataFile -LiteralPath $ConfigPath
+    $mailCfg = Get-Setting $config 'Mail' @{}
+    $prefix = Get-Setting $mailCfg 'SubjectPrefix' '[GPO]'
+    $sample = New-ActivityEntry 'SettingsChanged' 'Settings changed: computer settings v4 -> v5' (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') 'test' 'Example GPO'
+    $sample.changes = @([ordered]@{ change = 'modified'; side = 'Computer'; area = 'Administrative Templates'; name = 'Example setting'; old = 'Disabled'; new = 'Enabled' })
+    $content = New-MailContent -Events @($sample) -DomainDns 'test' -RunIso $sample.time -ComputerName $env:COMPUTERNAME `
+        -ReportUrl (Get-Setting $mailCfg 'ReportUrl' '') -SubjectPrefix $prefix
+    $html = $content.html -replace '<h2 ', '<p style="margin:0 0 12px;padding:8px 12px;background:#ddf4ff;border-radius:6px">Test mail from GpoBackup. Change mails will look like this:</p><h2 '
+    Send-GpoMail -MailCfg $mailCfg -Subject "$prefix Test mail from GpoBackup" -Html $html
+    Write-Host "Test mail sent to $((Get-Items (Get-Setting $mailCfg 'To' @())) -join ', ')"
+}
+
+#endregion
+
 #region Main ------------------------------------------------------------------
 
 function Invoke-GpoBackup {
@@ -1283,6 +1474,9 @@ function Invoke-GpoBackup {
     $gitCfg = Get-Setting $config 'Git' @{}
     $auditEnabled = [bool](Get-Setting $auditCfg 'Enabled' $false)
     $gitEnabled = [bool](Get-Setting $gitCfg 'Enabled' $false)
+    $mailCfg = Get-Setting $config 'Mail' @{}
+    $mailEnabled = [bool](Get-Setting $mailCfg 'Enabled' $false)
+    $script:MailCfg = $mailCfg
 
     foreach ($p in $basePath, $script:DataPath, $reportPath, $logPath) {
         if (-not (Test-Path -LiteralPath $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }
@@ -1588,6 +1782,21 @@ function Invoke-GpoBackup {
     New-HtmlReport -TemplatePath $templatePath -OutputPath (Join-Path $reportPath 'index.html') -Data $reportData
     Write-Log "Report written to $(Join-Path $reportPath 'index.html')"
 
+    # --- Mail
+    if ($mailEnabled) {
+        if ($isFirstRun) { Write-Log 'Mail: first run, nothing to report' }
+        elseif ($newEvents.Count -eq 0) { Write-Log 'Mail: no changes, no mail' }
+        else {
+            try {
+                $content = New-MailContent -Events $newEvents -DomainDns $domainDns -RunIso $runIso -ComputerName $env:COMPUTERNAME `
+                    -ReportUrl (Get-Setting $mailCfg 'ReportUrl' '') -SubjectPrefix (Get-Setting $mailCfg 'SubjectPrefix' '[GPO]')
+                Send-GpoMail -MailCfg $mailCfg -Subject $content.subject -Html $content.html
+                Write-Log "Mail sent to $((Get-Items (Get-Setting $mailCfg 'To' @())) -join ', ')"
+            }
+            catch { Write-Log "Mail could not be sent: $($_.Exception.Message)" 'WARN' }
+        }
+    }
+
     # --- State and cleanup
     Write-JsonFile -Path $stateFile -Object ([ordered]@{ lastRun = $runIso; version = $script:ScriptVersion; warnings = $script:WarningCount })
     if ($logRetention -gt 0) {
@@ -1607,8 +1816,14 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($PSVersionTable.PSEdition -eq 'Core' -and $IsWindows) {
         $winPs = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         Write-Host 'PowerShell 7 detected, running the script in Windows PowerShell 5.1 instead.'
-        & $winPs -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -ConfigPath $ConfigPath
+        $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-ConfigPath', $ConfigPath)
+        if ($TestMail) { $relaunch += '-TestMail' }
+        & $winPs @relaunch
         exit $LASTEXITCODE
+    }
+    if ($TestMail) {
+        try { Send-TestMail -ConfigPath $ConfigPath; exit 0 }
+        catch { Write-Host "Test mail failed: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
     }
     $mutex = New-Object System.Threading.Mutex($false, 'Global\GpoBackup')
     $owned = $false
@@ -1624,6 +1839,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     catch {
         Write-Log "FAILED: $($_.Exception.Message)" 'ERROR'
         Write-Log $_.ScriptStackTrace 'ERROR'
+        Send-FailureMail -MailCfg $script:MailCfg -ErrorText $_.Exception.Message
         exit 1
     }
     finally {
