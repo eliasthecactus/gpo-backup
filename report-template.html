@@ -70,6 +70,7 @@
   .changes b { display: inline-block; width: 14px; font-family: Consolas, "SF Mono", monospace; }
   .changes .add b { color: var(--ok); } .changes .del b { color: var(--bad); } .changes .mod b { color: var(--warn); }
   .changes .old { text-decoration: line-through; color: var(--muted); }
+  .changes .plus { color: var(--ok); } .changes .minus { color: var(--bad); }
   h3.side { font-size: 15px; margin: 18px 0 4px; }
   h3.side:first-child { margin-top: 0; }
   h4.area { font-size: 13px; margin: 14px 0 4px; color: var(--muted); font-weight: 600; }
@@ -175,6 +176,14 @@
       var name = esc(shortName(c.name));
       if (c.change === 'added') return '<li class="add"' + title + '><b>+</b>' + name + ': ' + esc(c.new) + '</li>';
       if (c.change === 'removed') return '<li class="del"' + title + '><b>&minus;</b>' + name + ' <span class="muted">(was: ' + esc(c.old) + ')</span></li>';
+      var added = c.added || [], removed = c.removed || [];
+      if (added.length || removed.length) {
+        // Member list: only who was added or removed. The full list is in the tooltip and the Settings section.
+        var delta = added.map(function (x) { return '<span class="plus">+ ' + esc(x) + '</span>'; })
+          .concat(removed.map(function (x) { return '<span class="minus">&minus; ' + esc(x) + '</span>'; }));
+        var full = ' title="' + esc(c.side + ' > ' + c.area + ' > ' + c.name + '\nNow: ' + c.new) + '"';
+        return '<li class="mod"' + full + '><b>~</b>' + name + ': ' + delta.join(', ') + '</li>';
+      }
       return '<li class="mod"' + title + '><b>~</b>' + name + ': <span class="old">' + esc(c.old) + '</span> &rarr; ' + esc(c.new) + '</li>';
     });
     if (limit && ch.length > limit) items.push('<li class="muted">and ' + (ch.length - limit) + ' more</li>');

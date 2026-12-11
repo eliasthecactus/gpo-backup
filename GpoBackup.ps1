@@ -40,7 +40,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$script:ScriptVersion = '1.4.0'
+$script:ScriptVersion = '1.4.1'
 $script:Utf8NoBom = New-Object System.Text.UTF8Encoding $false
 $script:LogFile = $null
 $script:WarningCount = 0
@@ -429,11 +429,30 @@ function Limit-Text {
 
 function Join-XmlValues {
     # Text of all <Name>/<Value>/<String> children, e.g. members of a user right.
-    param($Node, [string]$ChildName, [string]$TextChild = '')
+    # -Sort for lists without a meaning of order (Get-GPOReport lists members in a different order after each save).
+    param($Node, [string]$ChildName, [string]$TextChild = '', [switch]$Sort)
     $values = foreach ($c in @(Get-XmlChildren $Node $ChildName)) {
         if ($TextChild) { Get-XmlText $c $TextChild } else { "$($c.InnerText)".Trim() }
     }
-    return (@($values | Where-Object { $_ }) -join ', ')
+    $values = @($values | Where-Object { $_ })
+    if ($Sort) { $values = @($values | Sort-Object { $_.ToLowerInvariant() } -Unique) }
+    return ($values -join ', ')
+}
+
+function Get-ListItems {
+    # 'a, b' or 'members: a, b; member of: c' -> single items, for comparing member lists without their order.
+    param([string]$Value)
+    $items = New-Object System.Collections.Generic.List[string]
+    foreach ($part in ($Value -split '; ')) {
+        $label = ''
+        $body = $part
+        if ($part -match '^(members|member of): (.*)$') { $label = $Matches[1] + ': '; $body = $Matches[2] }
+        foreach ($i in ($body -split ', ')) {
+            $t = $i.Trim()
+            if ($t -and $t -notin '(no one)', '(no members)') { $items.Add($label + $t) }
+        }
+    }
+    return , $items.ToArray()
 }
 
 function Get-PolicyElementValue {
@@ -602,8 +621,8 @@ function ConvertFrom-SettingNode {
             return
         }
         'UserRightsAssignment' {
-            $members = Join-XmlValues $Node 'Member' 'Name'
-            [ordered]@{ name = 'User rights > ' + (Get-XmlText $Node 'Name'); value = $(if ($members) { $members } else { '(no one)' }) }
+            $members = Join-XmlValues $Node 'Member' 'Name' -Sort
+            [ordered]@{ name = 'User rights > ' + (Get-XmlText $Node 'Name'); value = $(if ($members) { $members } else { '(no one)' }); list = $true }
             return
         }
         'Audit' {
@@ -628,11 +647,11 @@ function ConvertFrom-SettingNode {
         'RestrictedGroups' {
             $group = Get-XmlText (Get-XmlChild $Node 'GroupName') 'Name'
             $parts = @()
-            $m = Join-XmlValues $Node 'Member' 'Name'
-            $of = Join-XmlValues $Node 'Memberof' 'Name'
+            $m = Join-XmlValues $Node 'Member' 'Name' -Sort
+            $of = Join-XmlValues $Node 'Memberof' 'Name' -Sort
             if ($m) { $parts += "members: $m" }
             if ($of) { $parts += "member of: $of" }
-            [ordered]@{ name = "Restricted groups > $group"; value = $(if ($parts.Count) { $parts -join '; ' } else { '(no members)' }) }
+            [ordered]@{ name = "Restricted groups > $group"; value = $(if ($parts.Count) { $parts -join '; ' } else { '(no members)' }); list = $true }
             return
         }
         'SystemServices' {
@@ -701,13 +720,15 @@ function ConvertFrom-GpoReportXml {
                 foreach ($item in @(ConvertFrom-SettingNode $node)) {
                     if ($null -eq $item -or -not $item.name) { continue }
                     $itemArea = if ($item.Contains('gpp') -and $item.gpp) { "Preferences: $area" } else { $area }
+                    $isList = $item.Contains('list') -and $item.list
                     $s = [ordered]@{
                         key   = $null
                         side  = $side
                         area  = $itemArea
                         name  = (Limit-Text $item.name 300)
-                        value = (Limit-Text $item.value 600)
+                        value = (Limit-Text $item.value $(if ($isList) { 8000 } else { 600 }))
                     }
+                    if ($isList) { $s.list = $true }
                     if ($item.Contains('flag') -and $item.flag) { $s.flag = $item.flag }
                     $settings.Add($s)
                 }
@@ -745,6 +766,21 @@ function Compare-GpoSettings {
         if (-not $o.ContainsKey($k)) {
             $changes.Add([ordered]@{ change = 'added'; side = $s.side; area = $s.area; name = $s.name; old = $null; new = $s.value })
         }
+        elseif ($s.list -or $o[$k].list) {
+            # Member lists: the order means nothing, only who was added or removed.
+            $oldItems = Get-ListItems "$($o[$k].value)"
+            $newItems = Get-ListItems "$($s.value)"
+            $oldSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            $newSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            foreach ($i in $oldItems) { [void]$oldSet.Add($i) }
+            foreach ($i in $newItems) { [void]$newSet.Add($i) }
+            $added = @($newItems | Where-Object { -not $oldSet.Contains($_) })
+            $removed = @($oldItems | Where-Object { -not $newSet.Contains($_) })
+            if ($added.Count -or $removed.Count) {
+                $changes.Add([ordered]@{ change = 'modified'; side = $s.side; area = $s.area; name = $s.name; old = $o[$k].value; new = $s.value
+                        added = $added; removed = $removed })
+            }
+        }
         elseif ("$($o[$k].value)" -cne "$($s.value)") {
             $changes.Add([ordered]@{ change = 'modified'; side = $s.side; area = $s.area; name = $s.name; old = $o[$k].value; new = $s.value })
         }
@@ -758,13 +794,24 @@ function Compare-GpoSettings {
     return , $changes.ToArray()
 }
 
+function Format-ListDelta {
+    # '+ CONTOSO\a, + CONTOSO\b, - CONTOSO\c' for a changed member list, '' otherwise.
+    param($Change)
+    $parts = @(@((Get-Items $Change.added) | ForEach-Object { "+ $_" }) + @((Get-Items $Change.removed) | ForEach-Object { "- $_" }))
+    return ($parts -join ', ')
+}
+
 function Format-SettingChange {
     param($Change, [int]$Max = 80)
     $shortName = ($Change.name -split ' > ')[-1]
     switch ($Change.change) {
         'added' { return "added $shortName ($(Limit-Text $Change.new $Max))" }
         'removed' { return "removed $shortName" }
-        default { return "${shortName}: '$(Limit-Text $Change.old $Max)' -> '$(Limit-Text $Change.new $Max)'" }
+        default {
+            $delta = Format-ListDelta $Change
+            if ($delta) { return "${shortName}: $(Limit-Text $delta $Max)" }
+            return "${shortName}: '$(Limit-Text $Change.old $Max)' -> '$(Limit-Text $Change.new $Max)'"
+        }
     }
 }
 
@@ -1077,7 +1124,10 @@ function New-CommitMessage {
             $txt = switch ($c.change) {
                 'added' { "$($c.name) = $(Limit-Text $c.new 120)" }
                 'removed' { "$($c.name) (was $(Limit-Text $c.old 120))" }
-                default { "$($c.name): $(Limit-Text $c.old 120) -> $(Limit-Text $c.new 120)" }
+                default {
+                    $delta = Format-ListDelta $c
+                    if ($delta) { "$($c.name): $(Limit-Text $delta 400)" } else { "$($c.name): $(Limit-Text $c.old 120) -> $(Limit-Text $c.new 120)" }
+                }
             }
             $out += "$Indent$mark [$($c.side)] $($c.area) > $txt"
         }
@@ -1542,7 +1592,15 @@ function New-MailContent {
                 $value = switch ($c.change) {
                     'added' { $new }
                     'removed' { $old }
-                    default { "$old &rarr; $new" }
+                    default {
+                        if ((Get-Items $c.added).Count -or (Get-Items $c.removed).Count) {
+                            # Member list: only who was added or removed, not both full lists.
+                            $lines = @((Get-Items $c.added) | ForEach-Object { "<span style=`"color:#1a7f37`">+ $(ConvertTo-HtmlText $_)</span>" }) +
+                            @((Get-Items $c.removed) | ForEach-Object { "<span style=`"color:#cf222e`">&minus; $(ConvertTo-HtmlText $_)</span>" })
+                            $lines -join '<br>'
+                        }
+                        else { "$old &rarr; $new" }
+                    }
                 }
                 [void]$sb.Append('<tr><td style="border-top:1px solid #eaeef2;padding:4px 8px 4px 0;width:14px;vertical-align:top;font-weight:bold;color:' + $markColor + '">' + $mark + '</td>')
                 [void]$sb.Append("<td style=`"border-top:1px solid #eaeef2;padding:4px 0`"><span style=`"$muted`">$(ConvertTo-HtmlText "$($c.side) > $($c.area) >")</span> $(ConvertTo-HtmlText $c.name)<br>$value</td></tr>")

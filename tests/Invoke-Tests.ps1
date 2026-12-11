@@ -205,7 +205,7 @@ Assert-Equal (Find-Setting $base 'Computer' '*inactivity limit').value '900 seco
 Assert-Equal (Find-Setting $base 'Computer' '*Digitally sign communications (always)').value 'Enabled' 'security option boolean'
 Assert-True ((Find-Setting $base 'Computer' '*Remotely accessible registry paths').value -like '*ProductOptions, Software*') 'security option list'
 Assert-Equal (Find-Setting $base 'Computer' '*EnableGuestAccount').value '0' 'system access policy'
-Assert-Equal (Find-Setting $base 'Computer' '*SeDenyNetworkLogonRight').value 'NT AUTHORITY\Local account and member of Administrators group, BUILTIN\Guests' 'user right members'
+Assert-Equal (Find-Setting $base 'Computer' '*SeDenyNetworkLogonRight').value 'BUILTIN\Guests, NT AUTHORITY\Local account and member of Administrators group' 'user right members (sorted)'
 Assert-Equal (Find-Setting $base 'Computer' '*SeTcbPrivilege').value '(no one)' 'user right without members'
 Assert-Equal (Find-Setting $base 'Computer' 'System services*').value 'Disabled' 'service startup mode'
 Assert-Equal (Find-Setting $base 'Computer' 'Audit policy*').value 'Success, Failure' 'legacy audit policy'
@@ -241,6 +241,47 @@ Assert-Equal @($diff | Where-Object { $_.change -eq 'added' })[0].name 'Microsof
 Assert-Equal (Compare-GpoSettings -Old $edge -New $edge).Count 0 'diff: same settings, no changes'
 $roundTrip = ConvertTo-Json -InputObject $edge -Depth 5 | ConvertFrom-Json
 Assert-Equal (Compare-GpoSettings -Old $roundTrip -New $edge).Count 0 'diff: settings read back from settings.json match'
+
+Write-Host 'Member lists (user rights, restricted groups)'
+$secXml = Read-Fixture 'security-baseline.xml'
+$sec = ConvertFrom-GpoReportXml $secXml
+# Same members, other order (Get-GPOReport does that after a save): no change.
+$reordered = $secXml.Replace('<q1:Member>
+            <Name xmlns="http://www.microsoft.com/GroupPolicy/Types">NT AUTHORITY\Local account and member of Administrators group</Name>
+          </q1:Member>
+          <q1:Member>
+            <Name xmlns="http://www.microsoft.com/GroupPolicy/Types">BUILTIN\Guests</Name>
+          </q1:Member>', '<q1:Member>
+            <Name xmlns="http://www.microsoft.com/GroupPolicy/Types">BUILTIN\Guests</Name>
+          </q1:Member>
+          <q1:Member>
+            <Name xmlns="http://www.microsoft.com/GroupPolicy/Types">NT AUTHORITY\Local account and member of Administrators group</Name>
+          </q1:Member>')
+Assert-True ($reordered -ne $secXml) 'member order: fixture reordered'
+Assert-Equal (Compare-GpoSettings -Old $sec -New (ConvertFrom-GpoReportXml $reordered)).Count 0 'member order: reordered members are no change'
+# settings.json written by an older version (unsorted, no list flag) against the new sorted list: no change.
+$oldStyle = ConvertTo-Json -InputObject $sec -Depth 5 | ConvertFrom-Json
+foreach ($x in $oldStyle) {
+    if ($x.name -eq 'User rights > SeDenyNetworkLogonRight') { $x.value = 'NT AUTHORITY\Local account and member of Administrators group, BUILTIN\Guests' }
+    $x.PSObject.Properties.Remove('list')
+}
+Assert-Equal (Compare-GpoSettings -Old $oldStyle -New $sec).Count 0 'member order: older settings.json in another order is no change'
+# Real change: one member added, one removed.
+$changedXml = $secXml.Replace('<Name xmlns="http://www.microsoft.com/GroupPolicy/Types">BUILTIN\Guests</Name>', '<Name xmlns="http://www.microsoft.com/GroupPolicy/Types">CONTOSO\gmsa-backup$</Name>
+          </q1:Member>
+          <q1:Member>
+            <Name xmlns="http://www.microsoft.com/GroupPolicy/Types">CONTOSO\svc-scan</Name>')
+$listDiff = @(Compare-GpoSettings -Old $sec -New (ConvertFrom-GpoReportXml $changedXml))
+Assert-Equal $listDiff.Count 1 'member list: one changed setting'
+Assert-Equal ((Get-Items $listDiff[0].added) -join ', ') 'CONTOSO\gmsa-backup$, CONTOSO\svc-scan' 'member list: added members'
+Assert-Equal ((Get-Items $listDiff[0].removed) -join ', ') 'BUILTIN\Guests' 'member list: removed member'
+Assert-Equal (Format-SettingChange $listDiff[0] 200) 'SeDenyNetworkLogonRight: + CONTOSO\gmsa-backup$, + CONTOSO\svc-scan, - BUILTIN\Guests' 'member list: short text'
+$listEvent = New-ActivityEntry 'SettingsChanged' 'Settings changed: computer settings v4 -> v5' '2026-12-08T06:00:00Z' $a 'Server baseline'
+$listEvent.changes = $listDiff
+Assert-True ((New-CommitMessage -Events @($listEvent) -IsFirstRun $false -GpoCount 1).Contains('User rights > SeDenyNetworkLogonRight: + CONTOSO\gmsa-backup$, + CONTOSO\svc-scan, - BUILTIN\Guests')) 'member list: commit message shows only the difference'
+$listMail = (New-MailContent -Events @($listEvent) -DomainDns 'contoso.local' -RunIso '2026-12-08T06:00:00Z' -ComputerName 'MGMT01').html
+Assert-True ($listMail.Contains('+ CONTOSO\gmsa-backup$') -and $listMail.Contains('&minus; BUILTIN\Guests') -and -not $listMail.Contains('&rarr;')) 'member list: mail shows only the difference'
+Assert-Equal ((Get-ListItems 'members: B, a; member of: C') -join '|') 'members: B|members: a|member of: C' 'restricted groups: members and member-of compared separately'
 
 $evs = @((New-ActivityEntry 'SettingsChanged' 'Settings changed: computer settings v6 -> v7' '2026-12-01T10:00:00Z' 'e9f' 'Microsoft Edge Settings'))
 $attached = Add-SettingChanges -Events $evs -Diffs @{ 'e9f' = @($mod); 'abc' = $diff } -Gpos @{ 'abc' = [ordered]@{ name = 'Other'; modified = '2026-12-02T10:00:00Z' } } -RunIso '2026-12-07T06:00:00Z'
